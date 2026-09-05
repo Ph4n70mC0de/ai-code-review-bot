@@ -1,0 +1,22 @@
+dist/
+coverage/
+node_modules/
+
+.env
+.env.*
+!.env.example
+
+*.log
+.eslintcache
+.vitest-cache/
+
+# Terraform
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfplan
+
+# OS / editor
+.DS_Store
+Thumbs.db
