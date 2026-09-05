@@ -1,14 +1,14 @@
 import { z } from 'zod';
+import { verifyWebhookSignature } from '@acrb/github-client';
 import type { Logger } from '@acrb/observability';
 
 /**
- * Webhook receiver skeleton (Phase 1).
+ * Webhook receiver (Phases 1–2).
  *
- * Responsibilities at this stage: strict request-shape validation, size
- * limits, and a fast acknowledgement with structured logging. Cryptographic
- * signature verification, event deduplication, and queue enqueueing arrive in
- * Phases 2 and 3 — this handler is structured so those slot in at the marked
- * extension points without changing its contract.
+ * Responsibilities: strict request-shape validation, size limits, webhook
+ * signature verification when a secret is configured, and a fast
+ * acknowledgement with structured logging. Event deduplication and queue
+ * enqueueing arrive in Phase 3 at the marked extension point.
  */
 
 /** GitHub caps webhook payloads well below this; reject anything larger. */
@@ -43,12 +43,21 @@ export function jsonResponse(statusCode: number, payload: Record<string, unknown
   return { statusCode, body: JSON.stringify(payload) };
 }
 
+export interface WebhookHandlerOptions {
+  /** When set, requests without a valid x-hub-signature-256 header are rejected with 401. */
+  webhookSecret?: string;
+}
+
 /**
  * Handles one webhook request. Accepts an unknown event (Lambda/API Gateway
  * payloads arrive untyped at this boundary) and responds with a fast
- * acknowledgement once the request is validated.
+ * acknowledgement once the request is verified and validated.
  */
-export async function handleWebhookEvent(event: unknown, log: Logger): Promise<WebhookResult> {
+export async function handleWebhookEvent(
+  event: unknown,
+  log: Logger,
+  options: WebhookHandlerOptions = {},
+): Promise<WebhookResult> {
   const parsedEvent = ApiGatewayEventSchema.safeParse(event);
   if (!parsedEvent.success) {
     log.warn({ issues: parsedEvent.error.issues.length }, 'rejected malformed request envelope');
@@ -75,6 +84,17 @@ export async function handleWebhookEvent(event: unknown, log: Logger): Promise<W
     return jsonResponse(413, { error: 'payload too large' });
   }
 
+  // Signature verification runs against the exact bytes GitHub sent. The
+  // header value itself is never logged.
+  if (options.webhookSecret !== undefined) {
+    const signature = getHeader(headers, 'x-hub-signature-256');
+    const payloadBytes = Buffer.from(decoded, 'utf8');
+    if (!verifyWebhookSignature(payloadBytes, signature, options.webhookSecret)) {
+      log.warn({ event: eventName, deliveryId }, 'rejected request with invalid signature');
+      return jsonResponse(401, { error: 'invalid signature' });
+    }
+  }
+
   let payload: unknown;
   try {
     payload = JSON.parse(decoded);
@@ -88,9 +108,6 @@ export async function handleWebhookEvent(event: unknown, log: Logger): Promise<W
       ? String((payload as Record<string, unknown>)['action'])
       : undefined;
 
-  // The x-hub-signature-256 header is intentionally never logged. Signature
-  // verification against the configured webhook secret lands in Phase 2 and
-  // becomes the gate ahead of the enqueue call in Phase 3.
   log.info({ event: eventName, deliveryId, action }, 'webhook accepted');
 
   return jsonResponse(202, { received: true, deliveryId });

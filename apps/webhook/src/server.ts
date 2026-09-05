@@ -30,6 +30,7 @@ export function startServer(): Server {
         isBase64Encoded: false,
       },
       log,
+      { webhookSecret: config.githubWebhookSecret },
     );
 
     res.statusCode = result.statusCode;

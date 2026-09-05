@@ -26,6 +26,15 @@ const EnvSchema = z.object({
   LOG_PRETTY: booleanFromEnv(false),
   PORT: z.coerce.number().int().min(1).max(65535).default(8080),
   AWS_REGION: z.string().min(1).optional(),
+
+  // GitHub App credentials (Phase 2). All optional at load time so the
+  // webhook receiver runs without them locally; individual features validate
+  // what they need. GITHUB_PRIVATE_KEY is the PEM content itself — in
+  // deployed environments it arrives from the secrets manager, never from a
+  // file baked into the image.
+  GITHUB_APP_ID: z.string().regex(/^\d+$/, 'must be the numeric GitHub App id').optional(),
+  GITHUB_PRIVATE_KEY: z.string().min(1).optional(),
+  GITHUB_WEBHOOK_SECRET: z.string().min(16, 'must be at least 16 characters').optional(),
 });
 
 export type NodeEnv = z.infer<typeof EnvSchema>['NODE_ENV'];
@@ -37,6 +46,9 @@ export interface AppConfig {
   logPretty: boolean;
   port: number;
   awsRegion?: string;
+  githubAppId?: string;
+  githubPrivateKey?: string;
+  githubWebhookSecret?: string;
 }
 
 export class ConfigError extends Error {
@@ -69,5 +81,12 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     logPretty: parsed.LOG_PRETTY,
     port: parsed.PORT,
     ...(parsed.AWS_REGION !== undefined ? { awsRegion: parsed.AWS_REGION } : {}),
+    ...(parsed.GITHUB_APP_ID !== undefined ? { githubAppId: parsed.GITHUB_APP_ID } : {}),
+    ...(parsed.GITHUB_PRIVATE_KEY !== undefined
+      ? { githubPrivateKey: parsed.GITHUB_PRIVATE_KEY }
+      : {}),
+    ...(parsed.GITHUB_WEBHOOK_SECRET !== undefined
+      ? { githubWebhookSecret: parsed.GITHUB_WEBHOOK_SECRET }
+      : {}),
   };
 }

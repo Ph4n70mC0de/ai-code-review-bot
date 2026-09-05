@@ -45,6 +45,25 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ PORT: 'http' })).toThrow(ConfigError);
   });
 
+  it('accepts GitHub App credentials when present', () => {
+    const config = loadConfig({
+      GITHUB_APP_ID: '12345',
+      GITHUB_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----',
+      GITHUB_WEBHOOK_SECRET: 'a-long-enough-webhook-secret',
+    });
+    expect(config.githubAppId).toBe('12345');
+    expect(config.githubPrivateKey).toMatch(/BEGIN PRIVATE KEY/);
+    expect(config.githubWebhookSecret).toBe('a-long-enough-webhook-secret');
+  });
+
+  it('rejects a non-numeric GitHub App id', () => {
+    expect(() => loadConfig({ GITHUB_APP_ID: 'my-app' })).toThrow(ConfigError);
+  });
+
+  it('rejects a too-short webhook secret', () => {
+    expect(() => loadConfig({ GITHUB_WEBHOOK_SECRET: 'short' })).toThrow(ConfigError);
+  });
+
   it('reports every invalid variable at once', () => {
     try {
       loadConfig({ LOG_LEVEL: 'loud', PORT: 'http' });

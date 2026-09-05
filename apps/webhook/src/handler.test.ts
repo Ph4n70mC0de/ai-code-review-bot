@@ -1,4 +1,5 @@
 import { Writable } from 'node:stream';
+import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { createLogger, type Logger } from '@acrb/observability';
 import { handleWebhookEvent, MAX_BODY_BYTES } from './handler.js';
@@ -90,5 +91,39 @@ describe('handleWebhookEvent', () => {
     );
 
     expect(JSON.stringify(logged)).not.toContain(signature);
+  });
+
+  describe('with a configured webhook secret', () => {
+    const secret = 'unit-test-webhook-secret';
+    const options = { webhookSecret: secret };
+
+    it('accepts a request with a valid signature', async () => {
+      const signature = `sha256=${createHmac('sha256', secret).update(prEventBody()).digest('hex')}`;
+      const result = await handleWebhookEvent(
+        { headers: { ...baseHeaders, 'x-hub-signature-256': signature }, body: prEventBody() },
+        silentLog(),
+        options,
+      );
+      expect(result.statusCode).toBe(202);
+    });
+
+    it('rejects a request with an invalid signature', async () => {
+      const signature = `sha256=${createHmac('sha256', 'wrong-secret').update(prEventBody()).digest('hex')}`;
+      const result = await handleWebhookEvent(
+        { headers: { ...baseHeaders, 'x-hub-signature-256': signature }, body: prEventBody() },
+        silentLog(),
+        options,
+      );
+      expect(result.statusCode).toBe(401);
+    });
+
+    it('rejects a request missing the signature header entirely', async () => {
+      const result = await handleWebhookEvent(
+        { headers: baseHeaders, body: prEventBody() },
+        silentLog(),
+        options,
+      );
+      expect(result.statusCode).toBe(401);
+    });
   });
 });

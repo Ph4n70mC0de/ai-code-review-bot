@@ -1,8 +1,8 @@
 # Architecture
 
-Status: Phase 1 (engineering foundation) complete. This document describes the
-architecture as it exists today and the contracts the remaining phases build
-against. It is updated as components land.
+Status: Phase 2 (GitHub App integration) complete. This document describes
+the architecture as it exists today and the contracts the remaining phases
+build against. It is updated as components land.
 
 ## System overview
 
@@ -52,6 +52,20 @@ Structured JSON logging built on pino, with a credential-property redaction
 denylist. Deployed environments log JSON to stdout; pretty-printing is a
 local-development-only option.
 
+### `@acrb/github-client`
+
+GitHub App authentication and API access (Phase 2):
+
+- `createAppJwt` — RS256 JWT signed with `node:crypto`; 9-minute TTL with a
+  60-second `iat` backdate for clock skew, inside GitHub's 10-minute cap.
+- `GitHubClient` — exchanges the JWT for a short-lived installation access
+  token (cached in memory, refreshed 5 minutes before expiry, retried once on
+  mid-flight 401), exposes typed PR endpoints, and maps error responses to a
+  typed hierarchy including rate-limit resets.
+- `verifyWebhookSignature` — HMAC-SHA256 with constant-time comparison.
+
+ADR 0006 records why JWT logic is hand-rolled rather than a dependency.
+
 ### `apps/webhook`
 
 Lambda-shaped handler for API Gateway proxy events: envelope validation,
@@ -98,3 +112,4 @@ the review pipeline stages (Phases 4–8).
 - [0003 — zod for runtime validation](adr/0003-zod-for-runtime-validation.md)
 - [0004 — pino for structured logging](adr/0004-pino-for-structured-logging.md)
 - [0005 — Vitest, ESLint flat config, Prettier](adr/0005-vitest-eslint-prettier.md)
+- [0006 — GitHub App authentication without auth dependencies](adr/0006-github-app-auth-without-auth-dependencies.md)
