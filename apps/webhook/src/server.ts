@@ -1,12 +1,23 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { loadConfig } from '@acrb/config';
 import { createLogger } from '@acrb/observability';
+import {
+  createDynamoDBClient,
+  createSqsClient,
+  DynamoDBJobStore,
+  InMemoryJobStore,
+  InMemoryQueue,
+  SqsJobQueue,
+  type JobStore,
+  type ReviewJobQueue,
+} from '@acrb/review-domain';
 import { handleWebhookEvent } from './handler.js';
 
 /**
- * Local development server. It wraps the same handler the Lambda runtime
- * calls, so behavior tested here matches the deployed receiver. Not intended
- * for production use — deployed traffic arrives through API Gateway (Phase 3).
+ * Local development server. Wraps the same handler the Lambda runtime calls.
+ * Uses in-memory store/queue when AWS settings are absent so the receiver
+ * runs locally without cloud dependencies; deployed traffic (Phase 3
+ * Terraform) uses DynamoDB and SQS.
  */
 export function startServer(): Server {
   const config = loadConfig();
@@ -15,6 +26,18 @@ export function startServer(): Server {
     pretty: config.logPretty,
     base: { service: 'webhook', env: config.nodeEnv },
   });
+
+  let jobStore: JobStore;
+  let queue: ReviewJobQueue;
+  if (config.awsRegion && config.jobsTableName && config.reviewQueueUrl) {
+    jobStore = new DynamoDBJobStore(createDynamoDBClient(config.awsRegion), config.jobsTableName);
+    queue = new SqsJobQueue(createSqsClient(config.awsRegion), config.reviewQueueUrl);
+    log.info({ table: config.jobsTableName }, 'using DynamoDB job store and SQS queue');
+  } else {
+    jobStore = new InMemoryJobStore();
+    queue = new InMemoryQueue();
+    log.warn('AWS settings absent; using in-memory store and queue (state is lost on exit)');
+  }
 
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const chunks: Buffer[] = [];
@@ -30,7 +53,7 @@ export function startServer(): Server {
         isBase64Encoded: false,
       },
       log,
-      { webhookSecret: config.githubWebhookSecret },
+      { webhookSecret: config.githubWebhookSecret, jobStore, queue },
     );
 
     res.statusCode = result.statusCode;

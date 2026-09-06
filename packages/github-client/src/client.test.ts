@@ -181,3 +181,69 @@ describe('GitHubClient', () => {
     expect((validationError as ValidationError).issues).toEqual([{ field: 'title' }]);
   });
 });
+
+describe('GitHubClient getFileContents', () => {
+  it('decodes base64 content into a UTF-8 string', async () => {
+    const content = Buffer.from('console.log("hello")', 'utf8').toString('base64');
+    const { fetchImpl } = fetchMock([
+      tokenResponse(),
+      {
+        status: 200,
+        body: {
+          type: 'file',
+          encoding: 'base64',
+          content: content + '\n',
+          name: 'index.ts',
+        },
+      },
+    ]);
+    const client = clientWith(fetchImpl);
+
+    const result = await client.getFileContents('octocat', 'hello-world', 'src/index.ts', 'main');
+    expect(result).toBe('console.log("hello")');
+  });
+
+  it('returns null on 404', async () => {
+    const { fetchImpl } = fetchMock([
+      tokenResponse(),
+      { status: 404, body: { message: 'Not Found' } },
+    ]);
+    const client = clientWith(fetchImpl);
+
+    const result = await client.getFileContents('octocat', 'hello-world', 'missing.ts', 'main');
+    expect(result).toBeNull();
+  });
+});
+
+describe('GitHubClient getDirectoryListing', () => {
+  it('returns directory entries', async () => {
+    const { fetchImpl } = fetchMock([
+      tokenResponse(),
+      {
+        status: 200,
+        body: [
+          { type: 'file', name: 'util.ts', path: 'src/util.ts' },
+          { type: 'dir', name: 'lib', path: 'src/lib' },
+        ],
+      },
+    ]);
+    const client = clientWith(fetchImpl);
+
+    const entries = await client.getDirectoryListing('octocat', 'hello-world', 'src', 'main');
+    expect(entries).toEqual([
+      { type: 'file', name: 'util.ts', path: 'src/util.ts' },
+      { type: 'dir', name: 'lib', path: 'src/lib' },
+    ]);
+  });
+
+  it('returns an empty array on 404', async () => {
+    const { fetchImpl } = fetchMock([
+      tokenResponse(),
+      { status: 404, body: { message: 'Not Found' } },
+    ]);
+    const client = clientWith(fetchImpl);
+
+    const entries = await client.getDirectoryListing('octocat', 'hello-world', 'nope', 'main');
+    expect(entries).toEqual([]);
+  });
+});

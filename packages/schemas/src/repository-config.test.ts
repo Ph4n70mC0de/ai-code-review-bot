@@ -8,8 +8,10 @@ describe('RepositoryConfigSchema', () => {
     expect(config.review).toEqual({
       enabled: true,
       severity_threshold: 'medium',
+      confidence_threshold: 0.7,
       max_comments: 12,
       run_on_draft: false,
+      review_mode: 'full',
     });
     expect(config.checks.security).toBe(true);
     expect(config.resources.max_per_review).toBe(3);

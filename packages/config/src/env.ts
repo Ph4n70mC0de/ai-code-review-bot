@@ -35,6 +35,11 @@ const EnvSchema = z.object({
   GITHUB_APP_ID: z.string().regex(/^\d+$/, 'must be the numeric GitHub App id').optional(),
   GITHUB_PRIVATE_KEY: z.string().min(1).optional(),
   GITHUB_WEBHOOK_SECRET: z.string().min(16, 'must be at least 16 characters').optional(),
+
+  // Pipeline infrastructure (Phase 3). When absent locally, apps fall back to
+  // in-memory store/queue implementations with a startup warning.
+  JOBS_TABLE_NAME: z.string().min(1).optional(),
+  REVIEW_QUEUE_URL: z.string().url().optional(),
 });
 
 export type NodeEnv = z.infer<typeof EnvSchema>['NODE_ENV'];
@@ -49,6 +54,8 @@ export interface AppConfig {
   githubAppId?: string;
   githubPrivateKey?: string;
   githubWebhookSecret?: string;
+  jobsTableName?: string;
+  reviewQueueUrl?: string;
 }
 
 export class ConfigError extends Error {
@@ -88,5 +95,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     ...(parsed.GITHUB_WEBHOOK_SECRET !== undefined
       ? { githubWebhookSecret: parsed.GITHUB_WEBHOOK_SECRET }
       : {}),
+    ...(parsed.JOBS_TABLE_NAME !== undefined ? { jobsTableName: parsed.JOBS_TABLE_NAME } : {}),
+    ...(parsed.REVIEW_QUEUE_URL !== undefined ? { reviewQueueUrl: parsed.REVIEW_QUEUE_URL } : {}),
   };
 }

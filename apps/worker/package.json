@@ -13,6 +13,7 @@
   "dependencies": {
     "@acrb/config": "0.1.0",
     "@acrb/observability": "0.1.0",
+    "@acrb/review-domain": "0.1.0",
     "@acrb/schemas": "0.1.0",
     "zod": "^3.24.0"
   }

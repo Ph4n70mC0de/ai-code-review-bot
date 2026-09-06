@@ -1,14 +1,19 @@
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { verifyWebhookSignature } from '@acrb/github-client';
+import { jobKey, parseJobMessage } from '@acrb/schemas';
+import type { JobMessage } from '@acrb/schemas';
+import type { JobStore, ReviewJobQueue } from '@acrb/review-domain';
 import type { Logger } from '@acrb/observability';
+import { normalizePullRequestEvent } from './event-normalizer.js';
 
 /**
- * Webhook receiver (Phases 1–2).
+ * Webhook receiver (Phases 1–3).
  *
  * Responsibilities: strict request-shape validation, size limits, webhook
- * signature verification when a secret is configured, and a fast
- * acknowledgement with structured logging. Event deduplication and queue
- * enqueueing arrive in Phase 3 at the marked extension point.
+ * signature verification, pull-request event normalization, idempotent job
+ * creation, and queue enqueueing. The handler never performs review work —
+ * it only validates, persists job state, and acknowledges.
  */
 
 /** GitHub caps webhook payloads well below this; reject anything larger. */
@@ -46,17 +51,22 @@ export function jsonResponse(statusCode: number, payload: Record<string, unknown
 export interface WebhookHandlerOptions {
   /** When set, requests without a valid x-hub-signature-256 header are rejected with 401. */
   webhookSecret?: string;
+  /** Durable job persistence; required for event processing. */
+  jobStore: JobStore;
+  /** Transport to workers; required for event processing. */
+  queue: ReviewJobQueue;
+  /** Injectable clock for tests. */
+  now?: () => Date;
 }
 
 /**
- * Handles one webhook request. Accepts an unknown event (Lambda/API Gateway
- * payloads arrive untyped at this boundary) and responds with a fast
- * acknowledgement once the request is verified and validated.
+ * Handles one webhook request: verify, normalize, create the job
+ * idempotently, enqueue once, acknowledge fast.
  */
 export async function handleWebhookEvent(
   event: unknown,
   log: Logger,
-  options: WebhookHandlerOptions = {},
+  options: WebhookHandlerOptions,
 ): Promise<WebhookResult> {
   const parsedEvent = ApiGatewayEventSchema.safeParse(event);
   if (!parsedEvent.success) {
@@ -103,12 +113,66 @@ export async function handleWebhookEvent(
     return jsonResponse(400, { error: 'invalid JSON body' });
   }
 
-  const action =
-    typeof payload === 'object' && payload !== null && 'action' in payload
-      ? String((payload as Record<string, unknown>)['action'])
-      : undefined;
+  const normalized = normalizePullRequestEvent(eventName, payload);
+  if (!normalized.accepted) {
+    log.info({ event: eventName, deliveryId, reason: normalized.reason }, 'webhook ignored');
+    return jsonResponse(202, {
+      received: true,
+      deliveryId,
+      ignored: true,
+      reason: normalized.reason,
+    });
+  }
 
-  log.info({ event: eventName, deliveryId, action }, 'webhook accepted');
+  const { event: pr } = normalized;
+  const now = (options.now ?? (() => new Date()))().toISOString();
+  const key = jobKey({
+    installationId: pr.installationId,
+    repositoryId: pr.repositoryId,
+    pullRequestNumber: pr.pullRequestNumber,
+    headSha: pr.headSha,
+  });
 
-  return jsonResponse(202, { received: true, deliveryId });
+  const { job, created } = await options.jobStore.createJobIfAbsent(
+    {
+      jobId: randomUUID(),
+      jobKey: key,
+      installationId: pr.installationId,
+      repositoryId: pr.repositoryId,
+      repositoryFullName: pr.repositoryFullName,
+      pullRequestNumber: pr.pullRequestNumber,
+      headSha: pr.headSha,
+      lastDeliveryId: deliveryId,
+    },
+    now,
+  );
+
+  if (!created) {
+    // Duplicate delivery for a commit already under review: converge on the
+    // existing job instead of queueing a second review.
+    log.info(
+      { event: eventName, deliveryId, jobId: job.jobId, key },
+      'duplicate delivery; job already exists',
+    );
+    return jsonResponse(202, { received: true, deliveryId, jobId: job.jobId, deduplicated: true });
+  }
+
+  const message: JobMessage = {
+    jobId: job.jobId,
+    installationId: pr.installationId,
+    repositoryId: pr.repositoryId,
+    pullRequestNumber: pr.pullRequestNumber,
+    headSha: pr.headSha,
+    submittedAt: now,
+  };
+  const validMessage = parseJobMessage(message);
+
+  await options.jobStore.transitionState(job.jobId, 'RECEIVED', 'QUEUED', now);
+  await options.queue.send(validMessage);
+
+  log.info(
+    { event: eventName, deliveryId, action: normalized.event.action, jobId: job.jobId, key },
+    'webhook accepted; review job queued',
+  );
+  return jsonResponse(202, { received: true, deliveryId, jobId: job.jobId });
 }

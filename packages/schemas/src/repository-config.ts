@@ -27,8 +27,10 @@ const IgnorePathSchema = z
 const ReviewSchema = z.object({
   enabled: z.boolean().default(true),
   severity_threshold: SeveritySchema.default('medium'),
+  confidence_threshold: z.number().min(0).max(1).default(0.7),
   max_comments: z.number().int().min(1).max(50).default(12),
   run_on_draft: z.boolean().default(false),
+  review_mode: z.enum(['full', 'delta', 'changed-only']).default('full'),
 });
 
 const ResourcesSchema = z.object({

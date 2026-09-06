@@ -7,7 +7,7 @@ import {
   UnauthorizedError,
   ValidationError,
 } from './errors.js';
-import type { PullRequest, PullRequestFile } from './types.js';
+import type { DirectoryEntry, FileContent, PullRequest, PullRequestFile } from './types.js';
 
 export interface FetchLikeRequest {
   method: string;
@@ -78,6 +78,63 @@ export class GitHubClient {
       'GET',
       `/repos/${owner}/${repo}/pulls/${pullNumber}/files`,
     );
+  }
+
+  /**
+   * Fetches a single file's contents from the repository at the given ref.
+   * Returns the decoded UTF-8 content, or null when the file does not exist
+   * (404). Throws other GitHub errors (rate limit, auth, etc.).
+   *
+   * The GitHub Contents API encodes file content as base64 and inserts
+   * newlines every 76 characters; this helper strips those and decodes.
+   */
+  async getFileContents(
+    owner: string,
+    repo: string,
+    path: string,
+    ref: string,
+  ): Promise<string | null> {
+    try {
+      const data = await this.request<FileContent>(
+        'GET',
+        `/repos/${owner}/${repo}/contents/${path}?ref=${encodeURIComponent(ref)}`,
+      );
+
+      if (data.encoding === 'base64') {
+        return Buffer.from(data.content.replace(/\n/g, ''), 'base64').toString('utf8');
+      }
+
+      return data.content;
+    } catch (error) {
+      if (error instanceof NotFoundError) {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Lists the immediate contents of a directory at the given ref. Returns an
+   * empty array when the path does not exist or is a file. Used by the context
+   * builder to discover nearby files (e.g. a sibling test file).
+   */
+  async getDirectoryListing(
+    owner: string,
+    repo: string,
+    path: string,
+    ref: string,
+  ): Promise<DirectoryEntry[]> {
+    try {
+      return await this.request<DirectoryEntry[]>(
+        'GET',
+        `/repos/${owner}/${repo}/contents/${path}?ref=${encodeURIComponent(ref)}`,
+      );
+    } catch (error) {
+      if (error instanceof NotFoundError) {
+        return [];
+      }
+      throw error;
+    }
   }
 
   private async request<T>(method: string, path: string, body?: unknown): Promise<T> {

@@ -5,8 +5,9 @@ locals {
 # Infrastructure skeleton — Phase 1.
 #
 # Resource modules are added per roadmap phase:
-#   Phase 3: SQS review queue + DLQ, DynamoDB job/installation tables,
-#            Lambda functions (webhook, worker), API Gateway HTTP API
+#   DONE Phase 3 (partial): SQS review queue + DLQ (sqs.tf), DynamoDB jobs
+#            table (dynamodb.tf). Lambda functions and API Gateway HTTP API
+#            wiring are the remaining Phase 3 infrastructure.
 #   Phase 2: Secrets Manager entries for the GitHub App private key and
 #            webhook secret
 #   Phase 6: IAM least-privilege refinement, log retention, alerting
