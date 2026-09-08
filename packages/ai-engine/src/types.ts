@@ -1,4 +1,4 @@
-import type { Finding, Severity } from '@acrb/schemas';
+﻿import type { Finding, Severity } from '@acrb/schemas';
 
 /**
  * Request sent to an AI provider to review a pull request.
@@ -76,7 +76,10 @@ export interface AIReviewOptions {
 
 /** Structured error thrown when the model output cannot be parsed or validated. */
 export class AIReviewError extends Error {
-  constructor(message: string, public readonly cause?: unknown) {
+  constructor(
+    message: string,
+    public override readonly cause?: unknown,
+  ) {
     super(message);
     this.name = 'AIReviewError';
   }
