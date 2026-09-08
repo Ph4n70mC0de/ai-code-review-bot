@@ -33,7 +33,8 @@ export const SECRET_PATTERNS: readonly SecretPattern[] = [
   {
     ruleId: 'SEC-SECRET-004',
     name: 'Generic API key assignment',
-    pattern: /\b(api[_-]?key|apikey|api[_-]?secret|auth[_-]?token)\s*[=:]\s*['"]([A-Za-z0-9_\-]{16,})['"]/i,
+    pattern:
+      /\b(api[_-]?key|apikey|api[_-]?secret|auth[_-]?token)\s*[=:]\s*['"]([A-Za-z0-9_\-]{16,})['"]/i,
     severity: 'high',
     confidence: 0.6,
   },
