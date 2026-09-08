@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Best-effort secret redaction for any text that may contain repository
  * content — file contents, patches, analyzer evidence, or context handed to
  * an AI model. This is a defense-in-depth control layered on top of the
@@ -29,20 +29,31 @@ interface SecretPattern {
 
 /**
  * Patterns are scoped to be unlikely to match ordinary code:
- * - AWS key ids are anchored to their 4-char public prefix.
- * - Provider tokens carry their public scheme prefix (ghp_, ghp_, glpat-,
+ * - AWS key ids are anchored to their public prefixes; token-length windows
+ *   are bounded because provider token lengths vary across credential types.
+ * - Provider tokens carry their public scheme prefix (ghp_, gho_, glpat-,
  *   xox[baprs]-, AIza...).
  * - Private-key blocks are matched by their PEM banner lines.
- * - Private keys and bearer-header values are matched narrowly.
+ * - Bearer-header values are matched narrowly.
  */
 const SECRET_PATTERNS: SecretPattern[] = [
   { kind: 'AWS_ACCESS_KEY_ID', pattern: /\bAKIA[0-9A-Z]{16}\b/ },
-  { kind: 'AWS_KEY_PAIR', pattern: /\bAGPA[0-9A-Z]{16}\b|\bASIA[0-9A-Z]{16}\b/ },
-  { kind: 'GITHUB_TOKEN', pattern: /\bghp_[A-Za-z0-9]{36}\b|\bgho_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{82}\b/ },
-  { kind: 'GITLAB_TOKEN', pattern: /\bglpat-[A-Za-z0-9_-]{20}\b/ },
+  { kind: 'AWS_KEY_PAIR', pattern: /\bAGPA[0-9A-Z]{16,32}\b|\bASIA[0-9A-Z]{16,32}\b/ },
+  {
+    kind: 'GITHUB_TOKEN',
+    pattern: /\bgh[pos]_[A-Za-z0-9]{36,64}\b|\bgithub_pat_[A-Za-z0-9_]{22,255}\b/,
+  },
+  { kind: 'GITLAB_TOKEN', pattern: /\bglpat-[A-Za-z0-9_-]{20,64}\b/ },
   { kind: 'SLACK_TOKEN', pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,48}\b/ },
-  { kind: 'GOOGLE_API_KEY', pattern: /\bAIza[0-9A-Za-z_-]{35}\b/ },
-  { kind: 'PRIVATE_KEY', pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/ },
+  { kind: 'GOOGLE_API_KEY', pattern: /\bAIza[0-9A-Za-z_-]{35,60}\b/ },
+  {
+    kind: 'PRIVATE_KEY',
+    pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/,
+  },
   { kind: 'BEARER', pattern: /(Bearer|token|bearer)\s+[A-Za-z0-9._-]{32,}/gi },
-  { kind: 'API_KEY_ASSIGNMENT', pattern: /\b(?:api[_-]?key|api[_-]?secret|secret[_-]?key|access[_-]?token)\s*[:=]\s*['"][A-Za-z0-9._-]{32,}['"]/gi },
+  {
+    kind: 'API_KEY_ASSIGNMENT',
+    pattern:
+      /\b(?:api[_-]?key|api[_-]?secret|secret[_-]?key|access[_-]?token)\s*[:=]\s*['\"][A-Za-z0-9._-]{32,}['\"]/gi,
+  },
 ];

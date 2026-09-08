@@ -27,7 +27,12 @@ describe('parsePatch', () => {
   });
 
   it('handles the no-newline marker', () => {
-    const patch = ['@@ -1,1 +1,2 @@', ' old line', '\\ No newline at end of file', '+new line'].join('\n');
+    const patch = [
+      '@@ -1,1 +1,2 @@',
+      ' old line',
+      '\\ No newline at end of file',
+      '+new line',
+    ].join('\n');
 
     const result = parsePatch(patch);
 
@@ -36,14 +41,7 @@ describe('parsePatch', () => {
   });
 
   it('handles multiple hunks', () => {
-    const patch = [
-      '@@ -1,1 +1,2 @@',
-      ' a',
-      '+b',
-      '@@ -5,1 +6,2 @@',
-      ' c',
-      '+d',
-    ].join('\n');
+    const patch = ['@@ -1,1 +1,2 @@', ' a', '+b', '@@ -5,1 +6,2 @@', ' c', '+d'].join('\n');
 
     const result = parsePatch(patch);
 

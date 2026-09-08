@@ -1,9 +1,9 @@
-import type { Finding, RepositoryConfig, Severity } from '@acrb/schemas';
+﻿import type { Finding, RepositoryConfig, Severity } from '@acrb/schemas';
 import { isAtLeast, severityRank } from '@acrb/schemas';
 import type { ChangedFile } from '@acrb/review-domain';
 import { matchesGlob as matchGlob } from '@acrb/review-domain';
 
-export { matchGlob } from '@acrb/review-domain';
+export { matchesGlob as matchGlob } from '@acrb/review-domain';
 
 /**
  * Computes a deduplication fingerprint for a finding. Two findings with the
@@ -63,7 +63,7 @@ export interface ApplyPolicyResult {
  * 6. Merges overlapping findings (keeps the higher-confidence one).
  * 7. Caps the total number of findings.
  *
- * The function is pure — given the same inputs it always produces the same
+ * The function is pure â€” given the same inputs it always produces the same
  * output. Idempotency is critical for re-reviews on PR updates.
  */
 export function applyPolicy(
@@ -74,7 +74,7 @@ export function applyPolicy(
 ): ApplyPolicyResult {
   const changedFilePaths = new Set(changedFiles.map((f) => f.filename));
 
-  // Pass 1 — threshold and path filtering.
+  // Pass 1 â€” threshold and path filtering.
   const filtered: Finding[] = [];
   let filteredCount = 0;
 
@@ -102,7 +102,7 @@ export function applyPolicy(
     filtered.push({ ...finding });
   }
 
-  // Pass 2 — assign fingerprints and deduplicate.
+  // Pass 2 â€” assign fingerprints and deduplicate.
   const deduped: Finding[] = [];
   const seen = new Set<string>();
   let dedupedCount = 0;
@@ -120,7 +120,7 @@ export function applyPolicy(
     deduped.push({ ...finding, fingerprint: fp });
   }
 
-  // Pass 3 — merge overlapping findings (keep the higher-confidence one).
+  // Pass 3 â€” merge overlapping findings (keep the higher-confidence one).
   const merged: Finding[] = [];
   for (const finding of deduped) {
     const overlapping = merged.find((m) => rangesOverlap(m, finding));
@@ -133,7 +133,7 @@ export function applyPolicy(
     // If overlapping and existing is higher confidence, drop the new one.
   }
 
-  // Pass 4 — sort by severity then confidence, then cap.
+  // Pass 4 â€” sort by severity then confidence, then cap.
   merged.sort((a, b) => {
     const severityDiff = severityRank(b.severity) - severityRank(a.severity);
     if (severityDiff !== 0) return severityDiff;
@@ -158,10 +158,15 @@ export function applyRepositoryPolicy(
   config: RepositoryConfig,
   changedFiles: ChangedFile[],
 ): ApplyPolicyResult {
-  return applyPolicy(findings, {
-    severityThreshold: config.review.severity_threshold,
-    confidenceThreshold: config.review.confidence_threshold ?? 0.7,
-    maxComments: config.review.max_comments,
-    changedOnly: true,
-  }, changedFiles, config.paths.ignore);
+  return applyPolicy(
+    findings,
+    {
+      severityThreshold: config.review.severity_threshold,
+      confidenceThreshold: config.review.confidence_threshold ?? 0.7,
+      maxComments: config.review.max_comments,
+      changedOnly: true,
+    },
+    changedFiles,
+    config.paths.ignore,
+  );
 }

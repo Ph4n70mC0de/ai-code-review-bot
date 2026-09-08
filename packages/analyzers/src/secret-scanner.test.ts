@@ -5,9 +5,7 @@ import { createReviewContext } from './test-utils.js';
 
 describe('SecretScanner', () => {
   it('detects AWS access key IDs in added lines', async () => {
-    const findings = await scanAddedLines([
-      'const key = AKIAIOSFODNN7EXAMPLE;',
-    ]);
+    const findings = await scanAddedLines(['const key = AKIAIOSFODNN7EXAMPLE;']);
     expect(findings).toHaveLength(1);
     expect(findings[0]?.ruleId).toBe('SEC-SECRET-001');
     expect(findings[0]?.severity).toBe('critical');
@@ -44,18 +42,35 @@ describe('SecretScanner', () => {
     const patch = '@@ -1,1 +1,2 @@\n const key = AKIAIOSFODNN7EXAMPLE;\n+new line\n';
     const source = new InMemoryDataSource();
     source.setMetadata(12, {
-      number: 12, title: 'Test', body: null, draft: false,
-      baseSha: '1'.repeat(40), baseRef: 'main',
-      headSha: '0f9a4b1e2c3d4e5f60718293a4b5c6d7e8f90a1b', headRef: 'f',
+      number: 12,
+      title: 'Test',
+      body: null,
+      draft: false,
+      baseSha: '1'.repeat(40),
+      baseRef: 'main',
+      headSha: '0f9a4b1e2c3d4e5f60718293a4b5c6d7e8f90a1b',
+      headRef: 'f',
     });
-    source.setChangedFiles(12, [{
-      filename: 'src/index.ts', status: 'modified', additions: 1, deletions: 0,
-      changes: 1, patch,
-    }]);
-    const context = await createReviewContext(source, [{
-      filename: 'src/index.ts', status: 'modified', additions: 1, deletions: 0,
-      changes: 1, patch,
-    }]);
+    source.setChangedFiles(12, [
+      {
+        filename: 'src/index.ts',
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        changes: 1,
+        patch,
+      },
+    ]);
+    const context = await createReviewContext(source, [
+      {
+        filename: 'src/index.ts',
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        changes: 1,
+        patch,
+      },
+    ]);
 
     const scanner = new SecretScanner();
     const findings = await scanner.analyze(context);
@@ -64,7 +79,9 @@ describe('SecretScanner', () => {
   });
 
   it('redacts secret values in evidence', async () => {
-    const findings = await scanAddedLines(['const t = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";']);
+    const findings = await scanAddedLines([
+      'const t = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";',
+    ]);
     expect(findings[0]?.evidence).not.toContain('ghp_123456789');
     expect(findings[0]?.evidence).toContain('[REDACTED]');
   });
@@ -89,14 +106,16 @@ async function scanAddedLines(lines: string[]) {
   const scanner = new SecretScanner();
   const source = new InMemoryDataSource();
   const patch = buildPatch(lines);
-  const context = await createReviewContext(source, [{
-    filename: 'src/index.ts',
-    status: 'modified',
-    additions: lines.length,
-    deletions: 0,
-    changes: lines.length,
-    patch,
-  }]);
+  const context = await createReviewContext(source, [
+    {
+      filename: 'src/index.ts',
+      status: 'modified',
+      additions: lines.length,
+      deletions: 0,
+      changes: lines.length,
+      patch,
+    },
+  ]);
   return scanner.analyze(context);
 }
 

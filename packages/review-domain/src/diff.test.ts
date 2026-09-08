@@ -49,7 +49,9 @@ describe('parsePatch', () => {
   });
 
   it('handles single-line hunks (no explicit counts)', () => {
-    const files = parsePatch('diff --git a/x.txt b/x.txt\n--- a/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n-hello\n+world\n');
+    const files = parsePatch(
+      'diff --git a/x.txt b/x.txt\n--- a/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n-hello\n+world\n',
+    );
     expect(files[0]!.hunks[0]!.oldStart).toBe(1);
     expect(files[0]!.hunks[0]!.oldLines).toBe(1);
     expect(files[0]!.hunks[0]!.newStart).toBe(1);
@@ -57,7 +59,9 @@ describe('parsePatch', () => {
   });
 
   it('drops binary-only files with no patch hunks', () => {
-    const files = parsePatch('diff --git a/x.bin b/x.bin\nindex 111..222 100644\nBinary files differ\n');
+    const files = parsePatch(
+      'diff --git a/x.bin b/x.bin\nindex 111..222 100644\nBinary files differ\n',
+    );
     expect(files).toHaveLength(0);
   });
 

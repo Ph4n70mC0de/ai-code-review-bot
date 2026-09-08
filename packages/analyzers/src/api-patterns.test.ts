@@ -76,14 +76,16 @@ async function scanAddedLines(lines: string[]) {
   const analyzer = new DangerousApiAnalyzer();
   const source = new InMemoryDataSource();
   const patch = buildPatch(lines);
-  const context = await createReviewContext(source, [{
-    filename: 'src/index.ts',
-    status: 'modified',
-    additions: lines.length,
-    deletions: 0,
-    changes: lines.length,
-    patch,
-  }]);
+  const context = await createReviewContext(source, [
+    {
+      filename: 'src/index.ts',
+      status: 'modified',
+      additions: lines.length,
+      deletions: 0,
+      changes: lines.length,
+      patch,
+    },
+  ]);
   return analyzer.analyze(context);
 }
 

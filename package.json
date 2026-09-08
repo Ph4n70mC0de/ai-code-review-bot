@@ -1,4 +1,4 @@
-{
+﻿{
   "name": "ai-code-review-bot",
   "private": true,
   "type": "module",
@@ -10,14 +10,14 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build --workspaces --if-present",
+    "build": "npm run build -w @acrb/schemas --if-present && npm run build --workspaces --if-present",
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "typecheck": "npm run typecheck --workspaces --if-present",
+    "typecheck": "npm run typecheck -w @acrb/schemas --if-present && npm run typecheck --workspaces --if-present",
     "verify": "npm run lint && npm run format:check && npm run build && npm run typecheck && npm run test",
     "dev:webhook": "npm run build --workspaces --if-present && tsx watch apps/webhook/src/server.ts"
   },

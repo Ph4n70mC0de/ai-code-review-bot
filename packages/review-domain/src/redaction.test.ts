@@ -6,16 +6,22 @@ describe('redactSecrets', () => {
     const out = redactSecrets('export AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE');
     expect(out).toContain('[REDACTED:AWS_ACCESS_KEY_ID]');
     expect(out).not.toContain('AKIAIOSFODNN7EXAMPLE');
-    expect(redactSecrets('ASIAEXAMPLEKEY1234567890ABCDEFGHIJ')).toContain('[REDACTED:AWS_KEY_PAIR]');
+    expect(redactSecrets('ASIAEXAMPLEKEY1234567890ABCDEFGHIJ')).toContain(
+      '[REDACTED:AWS_KEY_PAIR]',
+    );
   });
 
   it('redacts GitHub, GitLab, Slack, and Google tokens', () => {
     expect(redactSecrets('token=ghp_1234567890abcdefghijklmnopqrstuvwxyz0001')).toContain(
       '[REDACTED:GITHUB_TOKEN]',
     );
-    expect(redactSecrets('glpat-1234567890abcdefghijklmnopqr')).toContain('[REDACTED:GITLAB_TOKEN]');
+    expect(redactSecrets('glpat-1234567890abcdefghijklmnopqr')).toContain(
+      '[REDACTED:GITLAB_TOKEN]',
+    );
     expect(redactSecrets('xoxb-123456789012-ABCDEFGHIJ')).toContain('[REDACTED:SLACK_TOKEN]');
-    expect(redactSecrets('AIzaSyA_1234567890abcdefghijklmnopqrstuv')).toContain('[REDACTED:GOOGLE_API_KEY]');
+    expect(redactSecrets('AIzaSyA_1234567890abcdefghijklmnopqrstuv')).toContain(
+      '[REDACTED:GOOGLE_API_KEY]',
+    );
   });
 
   it('redacts PEM private-key blocks', () => {
