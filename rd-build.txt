@@ -1,0 +1,2 @@
+npm notice run @acrb/review-domain@0.1.0 build
+npm notice run tsc -p tsconfig.json
