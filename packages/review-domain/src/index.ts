@@ -5,6 +5,8 @@ export * from './store-memory.js';
 export * from './store-dynamodb.js';
 export * from './queue.js';
 export * from './queue-sqs.js';
+export * from './diff.js';
+export * from './redaction.js';
 export * from './models.js';
 export * from './diff-loader.js';
 export * from './context-builder.js';
