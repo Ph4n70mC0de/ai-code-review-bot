@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+﻿import { describe, expect, it } from 'vitest';
 import { findingFingerprint, rangesOverlap, applyPolicy, type PolicyOptions } from './policy.js';
 import type { Finding } from '@acrb/schemas';
 import type { ChangedFile } from '@acrb/review-domain';
@@ -59,19 +59,30 @@ describe('findingFingerprint', () => {
 
 describe('rangesOverlap', () => {
   it('detects overlapping ranges in the same file', () => {
-    expect(rangesOverlap(finding({ startLine: 1, endLine: 5 }), finding({ startLine: 3, endLine: 7 }))).toBe(true);
+    expect(
+      rangesOverlap(finding({ startLine: 1, endLine: 5 }), finding({ startLine: 3, endLine: 7 })),
+    ).toBe(true);
   });
 
   it('detects adjacent ranges as overlapping', () => {
-    expect(rangesOverlap(finding({ startLine: 1, endLine: 3 }), finding({ startLine: 3, endLine: 5 }))).toBe(true);
+    expect(
+      rangesOverlap(finding({ startLine: 1, endLine: 3 }), finding({ startLine: 3, endLine: 5 })),
+    ).toBe(true);
   });
 
   it('returns false for non-overlapping ranges', () => {
-    expect(rangesOverlap(finding({ startLine: 1, endLine: 3 }), finding({ startLine: 5, endLine: 7 }))).toBe(false);
+    expect(
+      rangesOverlap(finding({ startLine: 1, endLine: 3 }), finding({ startLine: 5, endLine: 7 })),
+    ).toBe(false);
   });
 
   it('returns false for different files', () => {
-    expect(rangesOverlap(finding({ filePath: 'a.ts', startLine: 1, endLine: 3 }), finding({ filePath: 'b.ts', startLine: 1, endLine: 3 }))).toBe(false);
+    expect(
+      rangesOverlap(
+        finding({ filePath: 'a.ts', startLine: 1, endLine: 3 }),
+        finding({ filePath: 'b.ts', startLine: 1, endLine: 3 }),
+      ),
+    ).toBe(false);
   });
 });
 
@@ -123,11 +134,7 @@ describe('applyPolicy', () => {
 
   it('assigns fingerprints and deduplicates', () => {
     const dup = finding({ ruleId: 'SEC-001' });
-    const result = applyPolicy(
-      [dup, { ...dup }],
-      defaultOptions,
-      changedFiles,
-    );
+    const result = applyPolicy([dup, { ...dup }], defaultOptions, changedFiles);
     expect(result.findings).toHaveLength(1);
     expect(result.deduplicated).toBe(1);
     expect(result.findings[0]?.fingerprint).toBe(findingFingerprint(dup));
@@ -160,7 +167,7 @@ describe('applyPolicy', () => {
         finding({ severity: 'high', confidence: 0.5, startLine: 2, endLine: 2 }),
         finding({ severity: 'high', confidence: 0.8, startLine: 3, endLine: 3 }),
       ],
-      defaultOptions,
+      { ...defaultOptions, confidenceThreshold: 0.4 },
       changedFiles,
     );
 

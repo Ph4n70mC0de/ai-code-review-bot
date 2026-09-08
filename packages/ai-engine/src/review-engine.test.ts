@@ -159,10 +159,7 @@ describe('ReviewEngine', () => {
   });
 
   it('throws AIReviewError after exhausting retries', async () => {
-    const provider = new FakeAIProvider([
-      { content: 'not json' },
-      { content: 'still not json' },
-    ]);
+    const provider = new FakeAIProvider([{ content: 'not json' }, { content: 'still not json' }]);
     const engine = new ReviewEngine(provider, { maxRetries: 1 });
     const context = await makeContext([LOGIN_CHANGED_FILE]);
 
