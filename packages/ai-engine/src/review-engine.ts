@@ -41,9 +41,10 @@ export class ReviewEngine {
     let lastError: unknown | undefined;
 
     for (let attempt = 0; attempt <= this.options.maxRetries; attempt++) {
-      const prompt = attempt === 0
-        ? userPrompt
-        : `${userPrompt}\n\nYour previous response was not valid JSON. Please output ONLY a JSON array of finding objects, with no markdown fences, no prose, and no explanation. Example: [{"ruleId":"AI-1", ...}]`;
+      const prompt =
+        attempt === 0
+          ? userPrompt
+          : `${userPrompt}\n\nYour previous response was not valid JSON. Please output ONLY a JSON array of finding objects, with no markdown fences, no prose, and no explanation. Example: [{"ruleId":"AI-1", ...}]`;
 
       const response = await this.provider.complete({
         systemPrompt: SYSTEM_PROMPT,
