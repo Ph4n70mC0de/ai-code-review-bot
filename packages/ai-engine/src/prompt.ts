@@ -1,10 +1,9 @@
-import type { Finding } from '@acrb/schemas';
+﻿import type { Finding } from '@acrb/schemas';
 import type { ReviewContext } from '@acrb/review-domain';
-import type { AIReviewFinding } from './types.js';
 
 /**
  * System prompt that defines the review policy and output format. This is a
- * constant string that the model cannot override — repository content is
+ * constant string that the model cannot override â€” repository content is
  * passed as a delimited payload in the user prompt, not the system prompt.
  *
  * Security note: the system prompt must be treated as the policy boundary.
@@ -29,7 +28,7 @@ export const SYSTEM_PROMPT = [
   '[]',
   '```',
   '',
-  'Your response MUST be valid JSON — a JSON array of finding objects. Each',
+  'Your response MUST be valid JSON â€” a JSON array of finding objects. Each',
   'finding object has these exact fields:',
   '{',
   '  "ruleId": string (start with "AI-"),',
@@ -94,7 +93,9 @@ export function buildReviewPrompt(context: ReviewContext, analyzerFindings: Find
   for (const file of context.files) {
     if (file.patch) {
       sections.push('');
-      sections.push(`--- ${file.path} (type: ${file.fileType}, relevance: ${file.relevanceScore.toFixed(2)}) ---`);
+      sections.push(
+        `--- ${file.path} (type: ${file.fileType}, relevance: ${file.relevanceScore.toFixed(2)}) ---`,
+      );
       sections.push('PATCH:');
       sections.push('```diff');
       sections.push(file.patch);
