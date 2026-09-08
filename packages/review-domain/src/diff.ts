@@ -1,4 +1,4 @@
-/**
+﻿/**
  * A single line within a unified-diff hunk. `content` is the literal line text
  * including the leading marker (` `, `+`, or `-`). Line numbers are set only
  * for the side(s) affected; a pure addition has no `oldNumber`, a pure
@@ -32,11 +32,11 @@ export interface DiffFile {
 }
 
 /** Matches `@@ -oldStart,oldLines +newStart,newLines @@ [section]`. */
-const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@[ \t]([^\r\n]*)?$/;
+const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?:[ \t]([^\r\n]*))?$/;
 /** Matches `--- a/path` or `--- /dev/null`. */
 const OLD_HEADER = /^--- (a\/.*|\/dev\/null)/;
 /** Matches `+++ b/path` or `+++ /dev/null`. */
-const NEW_HEADER = /^\+\+ (b\/.*|\/dev\/null)/;
+const NEW_HEADER = /^\+\+\+ (b\/.*|\/dev\/null)/;
 /** File boundary on modern git diffs: `diff --git a/x b/x`. */
 const DIFF_GIT = /^diff --git /;
 
@@ -69,32 +69,40 @@ export function parsePatch(patch: string): DiffFile[] {
 
   for (const line of patch.split(/\r?\n/)) {
     if (DIFF_GIT.test(line)) {
+      // Only a `diff --git` line delimits files; emit the previous file.
       flushFile();
       continue;
     }
 
     const newMatch = NEW_HEADER.exec(line);
     if (newMatch !== null) {
-      flushFile();
+      // The +++ header appears inside the current file's block; it refines the
+      // path (and marks the file present on the head revision) but must not
+      // close the file.
       const rawPath = newMatch[1] ?? '';
-      current = {
-        path: rawPath === '/dev/null' ? '' : rawPath.replace(/^b\//, ''),
-        newFile: true,
-        hunks: [],
-        additions: 0,
-        deletions: 0,
-      };
+      const isNull = rawPath === '/dev/null';
+      const newPath = isNull ? '' : rawPath.replace(/^b\//, '');
+      if (current !== null) {
+        if (newPath !== '') {
+          current.path = newPath;
+        }
+        current.newFile = !isNull;
+      } else {
+        current = { path: newPath, newFile: !isNull, hunks: [], additions: 0, deletions: 0 };
+      }
       continue;
     }
 
     const oldMatch = OLD_HEADER.exec(line);
     if (oldMatch !== null) {
+      // The --- header opens a file only when none is open (diffs without a
+      // `diff --git` line). Otherwise it belongs to the already-open file.
       if (current === null) {
-        flushFile();
         const rawPath = oldMatch[1] ?? '';
+        const isNull = rawPath === '/dev/null';
         current = {
-          path: rawPath === '/dev/null' ? '' : rawPath.replace(/^a\//, ''),
-          newFile: rawPath !== '/dev/null',
+          path: isNull ? '' : rawPath.replace(/^a\//, ''),
+          newFile: !isNull,
           hunks: [],
           additions: 0,
           deletions: 0,
@@ -105,12 +113,14 @@ export function parsePatch(patch: string): DiffFile[] {
 
     const hunkMatch = HUNK_HEADER.exec(line);
     if (hunkMatch !== null) {
-      flushFile();
-      const oldStart = Number(hunkMatch[1] ?? '1');
-      const newStart = Number(hunkMatch[3] ?? '1');
+      // A hunk header stays within the current file. Emit the file's previous
+      // hunk, if any, then start a new one.
       if (current === null) {
         current = { path: '', newFile: true, hunks: [], additions: 0, deletions: 0 };
       }
+      flushHunk();
+      const oldStart = Number(hunkMatch[1] ?? '1');
+      const newStart = Number(hunkMatch[3] ?? '1');
       currentHunk = {
         header: line,
         oldStart,
@@ -119,7 +129,6 @@ export function parsePatch(patch: string): DiffFile[] {
         newLines: Number(hunkMatch[4] ?? '1'),
         lines: [],
       };
-      current.hunks.push(currentHunk);
       oldNum = oldStart;
       newNum = newStart;
       continue;
@@ -141,7 +150,12 @@ export function parsePatch(patch: string): DiffFile[] {
         oldNum += 1;
         current.deletions += 1;
       } else if (line.startsWith(' ')) {
-        currentHunk.lines.push({ type: 'context', content: line, newNumber: newNum, oldNumber: oldNum });
+        currentHunk.lines.push({
+          type: 'context',
+          content: line,
+          newNumber: newNum,
+          oldNumber: oldNum,
+        });
         newNum += 1;
         oldNum += 1;
       }
