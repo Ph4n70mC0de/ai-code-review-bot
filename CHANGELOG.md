@@ -24,3 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `WebhookIngestionService`, `OutboxDispatcherService`, and `OutboxReconcilerService` in `src/application/webhook/`.
   - DynamoDB transactional outbox repository, SQS review queue publisher, and cached Secrets Manager webhook secret provider in `src/adapters/`.
   - Wired Lambda handlers (`webhook.handler.ts`, `outbox-dispatcher.handler.ts`, `outbox-reconciler.handler.ts`), `GSI1` Query permission for `WebhookLambdaRole`, and unit + security/replay tests.
+- Milestone D SQS job processing and DynamoDB state machine:
+  - Centralized `ReviewJob` state machine and domain types (`src/domain/review/state-machine.ts`, `src/domain/review/types.ts`).
+  - Bounded exponential-backoff retry and failure classification policy (`src/domain/policies/retry-policy.ts`).
+  - `ReviewWorkerService` orchestration with optimistic locking, installation eligibility checks, pre-analysis/pre-publication fresh head-SHA checks, publication idempotency, stage telemetry, and SQS partial batch failures (`src/application/review-orchestrator/`).
+  - `DynamoDbReviewJobRepository` (`src/adapters/persistence/dynamodb-review-job.repository.ts`) and wired `src/handlers/review-worker.handler.ts` with unit tests.

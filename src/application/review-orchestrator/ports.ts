@@ -1,0 +1,82 @@
+import type { ReviewQueueMessage } from '../webhook/ports.js';
+import type { InstallationStatus } from '../../domain/installation/types.js';
+import type {
+  PublicationOutcome,
+  PublicationRecord,
+  ReviewJobRecord,
+  ReviewJobState,
+} from '../../domain/review/types.js';
+
+export interface JobTransitionInput {
+  readonly reviewId: string;
+  readonly from: ReviewJobState;
+  readonly to: ReviewJobState;
+  readonly updatedAt: string;
+  readonly incrementAttempt?: boolean | undefined;
+  readonly lastErrorCode?: string | undefined;
+  readonly supersededBySha?: string | undefined;
+}
+
+export type TransitionResult =
+  | { readonly applied: true; readonly job: ReviewJobRecord }
+  | { readonly applied: false; readonly reason: 'conflict' };
+
+export interface RecordReplayMetadataInput {
+  readonly reviewId: string;
+  readonly replayedBy: string;
+  readonly reason: string;
+  readonly replayedAt: string;
+}
+
+export interface ReviewJobRepository {
+  getById(reviewId: string): Promise<ReviewJobRecord | null>;
+  getInstallationStatus(installationId: number): Promise<InstallationStatus | null>;
+  transition(input: JobTransitionInput): Promise<TransitionResult>;
+  getPublication(reviewId: string, publicationVersion: string): Promise<PublicationRecord | null>;
+  recordPublicationIfAbsent(record: PublicationRecord): Promise<'recorded' | 'already_published'>;
+  recordReplayMetadata(input: RecordReplayMetadataInput): Promise<void>;
+}
+
+export interface PrFreshnessResult {
+  readonly fresh: boolean;
+  readonly currentHeadSha: string;
+}
+
+export type FetchContextResult =
+  | { readonly status: 'ready'; readonly context: unknown }
+  | { readonly status: 'skipped'; readonly reason: string };
+
+export interface AnalyzeResult {
+  readonly candidateFindingsCount: number;
+  readonly analysis: unknown;
+}
+
+export interface ValidateResult {
+  readonly validFindingsCount: number;
+  readonly outcome: PublicationOutcome;
+  readonly validatedResult: unknown;
+}
+
+export interface PublishResult {
+  readonly outcome: PublicationOutcome;
+  readonly checkRunId?: number | undefined;
+  readonly githubReviewId?: number | undefined;
+}
+
+export interface ReviewPipeline {
+  readonly checkPrFreshness: (message: ReviewQueueMessage) => Promise<PrFreshnessResult>;
+  readonly fetchContext: (message: ReviewQueueMessage) => Promise<FetchContextResult>;
+  readonly analyze: (input: {
+    readonly message: ReviewQueueMessage;
+    readonly context: unknown;
+  }) => Promise<AnalyzeResult>;
+  readonly validate: (input: {
+    readonly message: ReviewQueueMessage;
+    readonly analysis: unknown;
+  }) => Promise<ValidateResult>;
+  readonly publish: (input: {
+    readonly message: ReviewQueueMessage;
+    readonly validatedResult: unknown;
+    readonly outcome: PublicationOutcome;
+  }) => Promise<PublishResult>;
+}
