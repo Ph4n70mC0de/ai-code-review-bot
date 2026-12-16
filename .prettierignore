@@ -1,7 +1,0 @@
-node_modules/
-dist/
-coverage/
-package-lock.json
-
-# Planning documents are author-owned prose; prettier only formats source.
-*.md
