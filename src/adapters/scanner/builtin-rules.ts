@@ -1,6 +1,8 @@
 import type { FindingCategory, FindingSeverity } from '../../domain/finding/types.js';
 import type { SupportedLanguage } from '../../shared/config.js';
-import { redactSensitiveData } from '../../shared/logger.js';
+import { redactCodeSnippet } from '../../shared/redaction.js';
+
+export { redactCodeSnippet };
 
 export const BUILTIN_RULES_VERSION = '1.0.0';
 
@@ -20,19 +22,6 @@ export interface BuiltInRule {
   readonly pattern: RegExp;
   readonly falsePositiveGuard?: ((line: string) => boolean) | undefined;
   readonly redactEvidenceLine?: boolean | undefined;
-}
-
-const AWS_ACCESS_KEY_REGEX = /\bAKIA[0-9A-Z]{16}\b/g;
-const PEM_HEADER_REGEX = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/g;
-
-/**
- * Redacts common secret literals (tokens, AWS keys, PEM headers) from code evidence snippets.
- */
-export function redactCodeSnippet(snippet: string): string {
-  const baseRedacted = String(redactSensitiveData(snippet));
-  return baseRedacted
-    .replace(AWS_ACCESS_KEY_REGEX, '[REDACTED]')
-    .replace(PEM_HEADER_REGEX, '[REDACTED]');
 }
 
 /**

@@ -28,3 +28,5 @@ export {
   type BaseConfig,
   type SupportedLanguage,
 } from './config.js';
+
+export { redactCodeSnippet, redactUntrustedText, type RedactedTextResult } from './redaction.js';

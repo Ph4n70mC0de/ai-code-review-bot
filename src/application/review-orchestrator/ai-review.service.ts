@@ -1,0 +1,260 @@
+import type { CandidateFinding } from '../../domain/finding/types.js';
+import type { PreparedPullRequestContext } from '../../domain/review/context.types.js';
+import { getReviewPromptDefinition } from '../../prompts/prompt-versions.js';
+import { isAppError } from '../../shared/errors.js';
+import type { Logger } from '../../shared/logger.js';
+import { DEFAULT_MAX_INPUT_TOKENS, buildReviewPrompt } from './prompt-builder.js';
+import type { ReviewProvider, ReviewUsageMetrics } from './review-provider.port.js';
+import type { StaticAnalysisResult, StaticAnalyzer } from './scanner.port.js';
+
+const DEFAULT_MAX_OUTPUT_TOKENS = 4096;
+
+export interface AiReviewServiceOptions {
+  readonly staticAnalyzer: StaticAnalyzer;
+  readonly reviewProvider: ReviewProvider;
+  readonly logger?: Logger | undefined;
+  readonly defaultMaxInputTokens?: number | undefined;
+  readonly defaultMaxOutputTokens?: number | undefined;
+  readonly maxEstimatedCostUsd?: number | undefined;
+  readonly allowPartialFallbackOnAiFailure?: boolean | undefined;
+}
+
+export interface ExecuteAiReviewInput {
+  readonly reviewId: string;
+  readonly correlationId: string;
+  readonly context: PreparedPullRequestContext;
+  readonly promptVersion?: string | undefined;
+  readonly maxInputTokens?: number | undefined;
+  readonly maxOutputTokens?: number | undefined;
+  readonly maxEstimatedCostUsd?: number | undefined;
+}
+
+export type AiExecutionStatus =
+  'completed' | 'abstained' | 'skipped_no_files' | 'skipped_budget' | 'failed' | 'invalid_output';
+
+export interface ExecuteAiReviewResult {
+  readonly status: 'completed' | 'partial';
+  readonly aiStatus: AiExecutionStatus;
+  readonly promptVersion: string;
+  readonly summary: string;
+  readonly staticResult: StaticAnalysisResult;
+  readonly staticFindings: readonly CandidateFinding[];
+  readonly aiFindings: readonly CandidateFinding[];
+  readonly candidateFindings: readonly CandidateFinding[];
+  readonly usage: ReviewUsageMetrics | null;
+  readonly partialReasons: readonly string[];
+  readonly truncatedFilePaths: readonly string[];
+  readonly abstained: boolean;
+  readonly abstentionReason: string | null;
+}
+
+function appendUniqueReason(reasons: string[], reason: string): void {
+  if (!reasons.includes(reason)) {
+    reasons.push(reason);
+  }
+}
+
+/**
+ * Coordinates deterministic static analysis and provider-neutral AI review
+ * with token budgets, partial-review fallback, and redacted cost telemetry.
+ */
+export class AiReviewService {
+  private readonly staticAnalyzer: StaticAnalyzer;
+  private readonly reviewProvider: ReviewProvider;
+  private readonly logger: Logger | undefined;
+  private readonly defaultMaxInputTokens: number;
+  private readonly defaultMaxOutputTokens: number;
+  private readonly maxEstimatedCostUsd: number | undefined;
+  private readonly allowPartialFallbackOnAiFailure: boolean;
+
+  constructor(options: AiReviewServiceOptions) {
+    this.staticAnalyzer = options.staticAnalyzer;
+    this.reviewProvider = options.reviewProvider;
+    this.logger = options.logger;
+    this.defaultMaxInputTokens = options.defaultMaxInputTokens ?? DEFAULT_MAX_INPUT_TOKENS;
+    this.defaultMaxOutputTokens = options.defaultMaxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
+    this.maxEstimatedCostUsd = options.maxEstimatedCostUsd;
+    this.allowPartialFallbackOnAiFailure = options.allowPartialFallbackOnAiFailure ?? true;
+  }
+
+  async execute(input: ExecuteAiReviewInput): Promise<ExecuteAiReviewResult> {
+    const promptDef = getReviewPromptDefinition(input.promptVersion);
+    const maxInputTokens = input.maxInputTokens ?? this.defaultMaxInputTokens;
+    const maxOutputTokens = input.maxOutputTokens ?? this.defaultMaxOutputTokens;
+    const maxEstimatedCostUsd = input.maxEstimatedCostUsd ?? this.maxEstimatedCostUsd;
+
+    const staticResult = await this.staticAnalyzer.scan({
+      reviewId: input.reviewId,
+      correlationId: input.correlationId,
+      files: input.context.files,
+    });
+
+    const partialReasons = [...input.context.partialReasons];
+    if (staticResult.status !== 'completed') {
+      appendUniqueReason(partialReasons, 'static_scanner_partial');
+    }
+
+    if (input.context.files.length === 0) {
+      return {
+        status: partialReasons.length > 0 || input.context.isPartial ? 'partial' : 'completed',
+        aiStatus: 'skipped_no_files',
+        promptVersion: promptDef.version,
+        summary: 'No eligible changed source files were available for AI review.',
+        staticResult,
+        staticFindings: staticResult.findings,
+        aiFindings: [],
+        candidateFindings: staticResult.findings,
+        usage: null,
+        partialReasons,
+        truncatedFilePaths: [],
+        abstained: false,
+        abstentionReason: null,
+      };
+    }
+
+    let builtPrompt;
+    try {
+      builtPrompt = buildReviewPrompt({
+        context: input.context,
+        staticFindings: staticResult.findings,
+        promptVersion: promptDef.version,
+        maxInputTokens,
+      });
+    } catch (error) {
+      if (isAppError(error) && error.code === 'BUDGET_EXCEEDED') {
+        appendUniqueReason(partialReasons, 'ai_budget_exceeded');
+        this.logger?.warn('AI review skipped due to prompt token budget limit', {
+          review_id: input.reviewId,
+          correlation_id: input.correlationId,
+          prompt_version: promptDef.version,
+          max_input_tokens: maxInputTokens,
+        });
+
+        return {
+          status: 'partial',
+          aiStatus: 'skipped_budget',
+          promptVersion: promptDef.version,
+          summary: 'AI review skipped because context exceeded the configured input token budget.',
+          staticResult,
+          staticFindings: staticResult.findings,
+          aiFindings: [],
+          candidateFindings: staticResult.findings,
+          usage: null,
+          partialReasons,
+          truncatedFilePaths: [],
+          abstained: false,
+          abstentionReason: null,
+        };
+      }
+      throw error;
+    }
+
+    if (builtPrompt.truncatedFilePaths.length > 0) {
+      appendUniqueReason(partialReasons, 'prompt_context_truncated');
+    }
+
+    try {
+      const aiResult = await this.reviewProvider.analyze({
+        reviewId: input.reviewId,
+        correlationId: input.correlationId,
+        promptVersion: builtPrompt.promptVersion,
+        systemPrompt: builtPrompt.systemPrompt,
+        userPrompt: builtPrompt.userPrompt,
+        maxOutputTokens,
+      });
+
+      if (
+        maxEstimatedCostUsd !== undefined &&
+        aiResult.usage.estimatedCostUsd > maxEstimatedCostUsd
+      ) {
+        this.logger?.warn('AI review estimated cost exceeded configured threshold', {
+          review_id: input.reviewId,
+          correlation_id: input.correlationId,
+          provider: aiResult.usage.provider,
+          model: aiResult.usage.model,
+          prompt_version: builtPrompt.promptVersion,
+          estimated_cost_usd: aiResult.usage.estimatedCostUsd,
+          max_estimated_cost_usd: maxEstimatedCostUsd,
+        });
+      }
+
+      this.logger?.info('AI review orchestration completed', {
+        review_id: input.reviewId,
+        correlation_id: input.correlationId,
+        provider: aiResult.usage.provider,
+        model: aiResult.usage.model,
+        prompt_version: builtPrompt.promptVersion,
+        input_tokens: aiResult.usage.inputTokens,
+        output_tokens: aiResult.usage.outputTokens,
+        estimated_cost_usd: aiResult.usage.estimatedCostUsd,
+        static_findings_count: staticResult.findings.length,
+        ai_findings_count: aiResult.findings.length,
+        truncated_files_count: builtPrompt.truncatedFilePaths.length,
+        abstained: aiResult.abstained,
+      });
+
+      const candidateFindings = [...staticResult.findings, ...aiResult.findings];
+      const aiStatus: AiExecutionStatus = aiResult.abstained ? 'abstained' : 'completed';
+      const isPartial = input.context.isPartial || partialReasons.length > 0 || aiResult.abstained;
+
+      return {
+        status: isPartial ? 'partial' : 'completed',
+        aiStatus,
+        promptVersion: builtPrompt.promptVersion,
+        summary: aiResult.summary,
+        staticResult,
+        staticFindings: staticResult.findings,
+        aiFindings: aiResult.findings,
+        candidateFindings,
+        usage: aiResult.usage,
+        partialReasons,
+        truncatedFilePaths: builtPrompt.truncatedFilePaths,
+        abstained: aiResult.abstained,
+        abstentionReason: aiResult.abstentionReason,
+      };
+    } catch (error) {
+      if (isAppError(error) && error.code === 'AI_PROVIDER_RATE_LIMITED') {
+        throw error;
+      }
+
+      if (
+        this.allowPartialFallbackOnAiFailure &&
+        isAppError(error) &&
+        (error.code === 'AI_PROVIDER_UNAVAILABLE' || error.code === 'AI_OUTPUT_INVALID')
+      ) {
+        const aiStatus: AiExecutionStatus =
+          error.code === 'AI_OUTPUT_INVALID' ? 'invalid_output' : 'failed';
+        const partialReason =
+          error.code === 'AI_OUTPUT_INVALID' ? 'ai_output_invalid' : 'ai_provider_unavailable';
+        appendUniqueReason(partialReasons, partialReason);
+
+        this.logger?.warn('AI provider failed; returning deterministic static findings only', {
+          review_id: input.reviewId,
+          correlation_id: input.correlationId,
+          error_code: error.code,
+          prompt_version: builtPrompt.promptVersion,
+          static_findings_count: staticResult.findings.length,
+        });
+
+        return {
+          status: 'partial',
+          aiStatus,
+          promptVersion: builtPrompt.promptVersion,
+          summary:
+            'AI analysis could not complete; deterministic static analysis findings were preserved.',
+          staticResult,
+          staticFindings: staticResult.findings,
+          aiFindings: [],
+          candidateFindings: staticResult.findings,
+          usage: null,
+          partialReasons,
+          truncatedFilePaths: builtPrompt.truncatedFilePaths,
+          abstained: false,
+          abstentionReason: null,
+        };
+      }
+
+      throw error;
+    }
+  }
+}

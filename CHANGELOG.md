@@ -39,3 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `StaticAnalyzer` port (`src/application/review-orchestrator/scanner.port.ts`) distinguishing `completed`, `partial`, `unavailable`, and `failed`.
   - Always-enabled `BuiltInStaticAnalyzer` (`src/adapters/scanner/builtin-rules.ts`, `builtin-analyzer.ts`) for TypeScript/JavaScript, Python, and secret detection with strict redaction.
   - Optional credential-isolated `SemgrepAdapter` (`src/adapters/scanner/semgrep.adapter.ts`) and `HybridStaticAnalyzer` (`src/adapters/scanner/hybrid-static-analyzer.ts`) with Semgrep JSON fixtures and true/false-positive unit tests.
+- Milestone G AI review engine, versioned prompt, and evaluation suite:
+  - Shared secret-redaction helper (`src/shared/redaction.ts`) reused cleanly across prompt building, scanners, and output normalization.
+  - Versioned trust-boundary system prompt (`src/prompts/review-system.prompt.md`, `src/prompts/prompt-versions.ts`) and prompt builder (`src/application/review-orchestrator/prompt-builder.ts`) with `<untrusted_pr_data>` delimiter escaping and token-budget truncation.
+  - Strict AI review Zod + OpenAI Structured Outputs JSON schemas (`src/schemas/ai-review.schema.ts`) and provider-neutral `ReviewProvider` port (`src/application/review-orchestrator/review-provider.port.ts`).
+  - `SecretsManagerOpenAiApiKeyProvider` (`src/adapters/secrets/secrets-manager-openai-key.provider.ts`) and OpenAI Responses API adapter (`src/adapters/ai/openai-review.provider.ts`) with `store: false`, `tools: []`, bounded 1-shot schema repair, refusal handling, rate-limit/error mapping, and cost calculation.
+  - `AiReviewService` (`src/application/review-orchestrator/ai-review.service.ts`) combining deterministic static analysis and AI review with partial fallback and redacted telemetry.
+  - Adversarial prompt-injection tests (`tests/security/prompt-injection.test.ts`) and synthetic TS/Python evaluation benchmark (`tests/fixtures/evaluation/pr-evaluation-cases.json`, `tests/evaluation/evaluation-metrics.ts`, `tests/evaluation/review-evaluation.test.ts`, `npm run test:eval`).
