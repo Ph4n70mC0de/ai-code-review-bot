@@ -18,6 +18,7 @@ import {
 export interface GitHubReviewPublisherOptions {
   readonly githubClient: GitHubClient;
   readonly checkRunName?: string | undefined;
+  readonly inlinePublicationEnabled?: boolean | undefined;
   readonly logger?: Logger | undefined;
 }
 
@@ -49,21 +50,35 @@ export interface PublishReviewResult {
 export class GitHubReviewPublisher {
   private readonly githubClient: GitHubClient;
   private readonly checkRunName: string;
+  private readonly inlinePublicationEnabled: boolean;
   private readonly logger: Logger | undefined;
 
   constructor(options: GitHubReviewPublisherOptions) {
     this.githubClient = options.githubClient;
     this.checkRunName = options.checkRunName ?? CHECK_RUN_NAME;
+    this.inlinePublicationEnabled = options.inlinePublicationEnabled ?? true;
     this.logger = options.logger;
   }
 
   async publishReview(input: PublishReviewInput): Promise<PublishReviewResult> {
+    const inlineFindings = input.validationResult.inlineFindings;
+    const suppressedByKillSwitch = !this.inlinePublicationEnabled && inlineFindings.length > 0;
+    const initialExtraLimitations = suppressedByKillSwitch
+      ? ['inline_publication_disabled_by_kill_switch']
+      : undefined;
+
     const initialCheckOutput = formatCheckRunOutput({
       reviewProfileVersion: input.reviewProfileVersion,
       context: input.context,
       aiResult: input.aiResult,
       validationResult: input.validationResult,
+      extraLimitations: initialExtraLimitations,
     });
+
+    const initialConclusion =
+      suppressedByKillSwitch && input.validationResult.checkRunConclusion === 'success'
+        ? 'neutral'
+        : input.validationResult.checkRunConclusion;
 
     const checkRun = await this.githubClient.createOrUpdateCheckRun({
       installationId: input.ref.installationId,
@@ -72,13 +87,28 @@ export class GitHubReviewPublisher {
       headSha: input.headSha,
       name: this.checkRunName,
       status: 'completed',
-      conclusion: input.validationResult.checkRunConclusion,
+      conclusion: initialConclusion,
       title: initialCheckOutput.title,
       summary: initialCheckOutput.summary,
       text: initialCheckOutput.text,
     });
 
-    const inlineFindings = input.validationResult.inlineFindings;
+    if (suppressedByKillSwitch) {
+      this.logger?.warn('Inline PR review comments suppressed by kill switch; Check Run only', {
+        review_id: input.reviewId,
+        correlation_id: input.correlationId,
+        check_run_id: checkRun.checkRunId,
+        suppressed_inline_count: inlineFindings.length,
+      });
+
+      return {
+        outcome: input.outcome === 'COMPLETED' ? 'PARTIAL' : input.outcome,
+        checkRunId: checkRun.checkRunId,
+        inlineCommentsPublished: 0,
+        inlineFallbackToSummary: true,
+      };
+    }
+
     if (inlineFindings.length === 0) {
       this.logger?.info('Published Check Run without inline review comments', {
         review_id: input.reviewId,

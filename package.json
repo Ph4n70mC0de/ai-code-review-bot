@@ -17,8 +17,10 @@
     "test:unit": "vitest run tests/unit",
     "test:integration": "vitest run tests/integration",
     "test:eval": "vitest run tests/evaluation",
+    "test:load": "vitest run tests/load",
     "test:infra": "vitest run tests/unit/infra",
     "test:coverage": "vitest run --coverage",
+    "release:check": "tsx scripts/check-release-readiness.ts",
     "build": "tsc -p tsconfig.build.json",
     "cdk:synth": "npm run build && cdk synth --quiet",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm run test && npm run build && npm run cdk:synth"

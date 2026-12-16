@@ -45,6 +45,9 @@ jobs:
       - name: Run tests with coverage
         run: npm run test:coverage
 
+      - name: Run release readiness checks
+        run: npm run release:check
+
       - name: Build project
         run: npm run build
 

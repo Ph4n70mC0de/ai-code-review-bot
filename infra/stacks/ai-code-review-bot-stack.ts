@@ -422,6 +422,8 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       GITHUB_APP_PRIVATE_KEY_SECRET_ARN: githubAppPrivateKeySecret.secretArn,
       OPENAI_API_KEY_SECRET_ARN: openAiApiKeySecret.secretArn,
       OPENAI_MODEL: config.openaiModel,
+      ENABLE_AI_ANALYSIS: 'true',
+      ENABLE_INLINE_PUBLICATION: 'true',
     };
     if (this.artifactsBucket) {
       workerEnvironment['ARTIFACTS_BUCKET_NAME'] = this.artifactsBucket.bucketName;

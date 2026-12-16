@@ -1,4 +1,5 @@
 import type { CandidateFinding } from '../../domain/finding/types.js';
+import type { CostBudgetTracker } from '../../domain/policies/operational-controls.js';
 import type { PreparedPullRequestContext } from '../../domain/review/context.types.js';
 import { getReviewPromptDefinition } from '../../prompts/prompt-versions.js';
 import { isAppError } from '../../shared/errors.js';
@@ -17,6 +18,8 @@ export interface AiReviewServiceOptions {
   readonly defaultMaxOutputTokens?: number | undefined;
   readonly maxEstimatedCostUsd?: number | undefined;
   readonly allowPartialFallbackOnAiFailure?: boolean | undefined;
+  readonly aiAnalysisEnabled?: boolean | undefined;
+  readonly budgetTracker?: CostBudgetTracker | undefined;
 }
 
 export interface ExecuteAiReviewInput {
@@ -30,7 +33,13 @@ export interface ExecuteAiReviewInput {
 }
 
 export type AiExecutionStatus =
-  'completed' | 'abstained' | 'skipped_no_files' | 'skipped_budget' | 'failed' | 'invalid_output';
+  | 'completed'
+  | 'abstained'
+  | 'skipped_no_files'
+  | 'skipped_budget'
+  | 'disabled_kill_switch'
+  | 'failed'
+  | 'invalid_output';
 
 export interface ExecuteAiReviewResult {
   readonly status: 'completed' | 'partial';
@@ -66,6 +75,8 @@ export class AiReviewService {
   private readonly defaultMaxOutputTokens: number;
   private readonly maxEstimatedCostUsd: number | undefined;
   private readonly allowPartialFallbackOnAiFailure: boolean;
+  private readonly aiAnalysisEnabled: boolean;
+  private readonly budgetTracker: CostBudgetTracker | undefined;
 
   constructor(options: AiReviewServiceOptions) {
     this.staticAnalyzer = options.staticAnalyzer;
@@ -75,6 +86,8 @@ export class AiReviewService {
     this.defaultMaxOutputTokens = options.defaultMaxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
     this.maxEstimatedCostUsd = options.maxEstimatedCostUsd;
     this.allowPartialFallbackOnAiFailure = options.allowPartialFallbackOnAiFailure ?? true;
+    this.aiAnalysisEnabled = options.aiAnalysisEnabled ?? true;
+    this.budgetTracker = options.budgetTracker;
   }
 
   async execute(input: ExecuteAiReviewInput): Promise<ExecuteAiReviewResult> {
@@ -100,6 +113,59 @@ export class AiReviewService {
         aiStatus: 'skipped_no_files',
         promptVersion: promptDef.version,
         summary: 'No eligible changed source files were available for AI review.',
+        staticResult,
+        staticFindings: staticResult.findings,
+        aiFindings: [],
+        candidateFindings: staticResult.findings,
+        usage: null,
+        partialReasons,
+        truncatedFilePaths: [],
+        abstained: false,
+        abstentionReason: null,
+      };
+    }
+
+    if (!this.aiAnalysisEnabled) {
+      appendUniqueReason(partialReasons, 'ai_disabled_by_kill_switch');
+      this.logger?.warn('AI analysis disabled by operational kill switch', {
+        review_id: input.reviewId,
+        correlation_id: input.correlationId,
+        static_findings_count: staticResult.findings.length,
+      });
+
+      return {
+        status: 'partial',
+        aiStatus: 'disabled_kill_switch',
+        promptVersion: promptDef.version,
+        summary:
+          'AI analysis is disabled by operational configuration; deterministic static analysis findings were preserved.',
+        staticResult,
+        staticFindings: staticResult.findings,
+        aiFindings: [],
+        candidateFindings: staticResult.findings,
+        usage: null,
+        partialReasons,
+        truncatedFilePaths: [],
+        abstained: false,
+        abstentionReason: null,
+      };
+    }
+
+    if (this.budgetTracker?.isBudgetExceeded()) {
+      appendUniqueReason(partialReasons, 'weekly_budget_kill_switch');
+      this.logger?.warn('AI analysis skipped because rolling weekly budget ceiling was reached', {
+        review_id: input.reviewId,
+        correlation_id: input.correlationId,
+        rolling_spend_usd: this.budgetTracker.getRollingSpendUsd(),
+        static_findings_count: staticResult.findings.length,
+      });
+
+      return {
+        status: 'partial',
+        aiStatus: 'skipped_budget',
+        promptVersion: promptDef.version,
+        summary:
+          'AI analysis skipped because rolling spend reached the configured weekly ceiling; deterministic static analysis findings were preserved.',
         staticResult,
         staticFindings: staticResult.findings,
         aiFindings: [],
@@ -162,6 +228,8 @@ export class AiReviewService {
         userPrompt: builtPrompt.userPrompt,
         maxOutputTokens,
       });
+
+      this.budgetTracker?.recordCost(aiResult.usage.estimatedCostUsd);
 
       if (
         maxEstimatedCostUsd !== undefined &&

@@ -2,7 +2,7 @@
 
 Serverless GitHub App that automatically reviews pull requests, suggests actionable improvements, detects security vulnerabilities, and provides contextual learning resources. Designed to process **500+ pull requests per week** across open-source communities using an event-driven, queue-backed AWS architecture.
 
-> **Status:** Milestone I (Check Run & Pull Request Review Publication and End-to-End Worker Wiring)
+> **Status:** All Milestones A–J Complete — MVP Implementation & Verification Ready for Staging Deployment
 
 ## Confirmed MVP Architecture Decisions
 
@@ -67,7 +67,8 @@ Available scripts:
 - `npm run format` / `npm run format:check` — Check or apply Prettier formatting.
 - `npm run lint` — Run ESLint across TypeScript and configuration files.
 - `npm run typecheck` — Run strict TypeScript type checking (`tsc --noEmit`).
-- `npm test` / `npm run test:unit` / `npm run test:integration` / `npm run test:eval` / `npm run test:infra` / `npm run test:coverage` — Run Vitest test suites.
+- `npm test` / `npm run test:unit` / `npm run test:integration` / `npm run test:eval` / `npm run test:load` / `npm run test:infra` / `npm run test:coverage` — Run Vitest test suites.
+- `npm run release:check` — Run release-readiness security, parity, and configuration checks.
 - `npm run build` — Compile `src/` into `dist/`.
 - `npm run cdk:synth` — Build and synthesize the AWS CDK stack template.
 - `npm run check` — Run formatting, lint, typecheck, tests, build, and CDK synthesis in sequence.
@@ -83,4 +84,4 @@ Available scripts:
 - **Milestone G — OpenAI review engine and prompt evaluation:** Complete (versioned trust-boundary prompt `1.0.0`, `<untrusted_pr_data>` escaping & secret redaction prompt builder, strict AI Zod + OpenAI Structured Outputs JSON schemas, `SecretsManagerOpenAiApiKeyProvider`, OpenAI Responses API adapter with `store: false`, `tools: []`, 1-shot schema repair & cost tracking, `AiReviewService` with partial fallback, prompt-injection security tests, and deterministic TS/Python PR evaluation suite).
 - **Milestone H — Finding validator, deduplication, learning resources, and publication policy:** Complete (allowlist-verified `LearningResourceCatalogue` with 14 curated TS/JS/Python security & quality guides, HTML/Markdown output sanitizer, `validateCandidateFindings` with path/line/evidence verification, cross-source static+AI `deduplicateValidatedFindings`, `selectFindingsForPublication` with Section 9.3 confidence thresholds/caps, `FindingValidationService`, and security tests).
 - **Milestone I — Check Run and Pull Request Review publishing:** Complete (Section 14.1–14.3 Check Run & consolidated `COMMENT` review formatters, `GitHubReviewPublisher` with HTTP 422 inline-location summary fallback, `DefaultReviewPipeline`, full production wiring in `src/handlers/review-worker.handler.ts`, and end-to-end pipeline integration tests via `npm run test:integration`).
-- **Milestone J — Security hardening, load tests, cost controls, runbooks, and deployment:** Planned next per [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
+- **Milestone J — Security hardening, load tests, cost controls, runbooks, and deployment readiness:** Complete (`ENABLE_AI_ANALYSIS` / `ENABLE_INLINE_PUBLICATION` emergency kill switches, `InstallationFairnessLimiter` & `CostBudgetTracker`, 520-unique-PR capacity + 50-PR burst load suite via `npm run test:load`, security hardening audit suite, `scripts/check-release-readiness.ts` via `npm run release:check`, completed operational runbooks in [docs/OPERATIONS_RUNBOOK.md](docs/OPERATIONS_RUNBOOK.md), and ADRs `0006`–`0010`).

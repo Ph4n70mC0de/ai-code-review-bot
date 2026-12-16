@@ -22,6 +22,10 @@ import {
   type SqsBatchEvent,
 } from '../application/review-orchestrator/review-worker.service.js';
 import type { BatchResponse } from '../application/webhook/outbox-dispatcher.service.js';
+import {
+  CostBudgetTracker,
+  loadOperationalControls,
+} from '../domain/policies/operational-controls.js';
 import { loadBaseConfig, type BaseConfig } from '../shared/config.js';
 import { createLogger, type Logger } from '../shared/logger.js';
 
@@ -50,6 +54,7 @@ export function buildProductionReviewPipeline(params: {
   readonly env?: NodeJS.ProcessEnv | undefined;
 }): ReviewPipeline {
   const env = params.env ?? process.env;
+  const controls = loadOperationalControls(env);
   const secretsClient = new SecretsManagerClient({ region: params.baseConfig.awsRegion });
 
   const githubCredentialsProvider = new SecretsManagerGitHubAppCredentialsProvider({
@@ -88,6 +93,11 @@ export function buildProductionReviewPipeline(params: {
   const aiReviewService = new AiReviewService({
     staticAnalyzer,
     reviewProvider,
+    maxEstimatedCostUsd: controls.maxCostPerReviewUsd,
+    aiAnalysisEnabled: controls.aiAnalysisEnabled,
+    budgetTracker: new CostBudgetTracker({
+      maxWeeklyBudgetUsd: controls.maxWeeklyBudgetUsd,
+    }),
     logger: params.logger,
   });
 
@@ -99,6 +109,7 @@ export function buildProductionReviewPipeline(params: {
 
   const publisher = new GitHubReviewPublisher({
     githubClient,
+    inlinePublicationEnabled: controls.inlinePublicationEnabled,
     logger: params.logger,
   });
 
