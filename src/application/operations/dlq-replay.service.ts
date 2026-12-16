@@ -1,6 +1,5 @@
 import { canOperatorReplayState } from '../../domain/review/state-machine.js';
 import { ReviewQueueMessageSchema } from '../../schemas/webhook.schema.js';
-import { AppError } from '../../shared/errors.js';
 import type { Logger } from '../../shared/logger.js';
 import type { DlqMessage, DlqQueueAdapter, OperatorReplayRepository } from './ports.js';
 
@@ -72,11 +71,7 @@ function clampBatchLimit(requested?: number): number {
     return DEFAULT_MAX_MESSAGES;
   }
   if (!Number.isInteger(requested) || requested < 1 || requested > MAX_BATCH_MESSAGES) {
-    throw new AppError({
-      code: 'CONFIGURATION_ERROR',
-      message: `maxMessages must be an integer between 1 and ${String(MAX_BATCH_MESSAGES)}.`,
-      statusCode: 400,
-    });
+    throw new Error(`maxMessages must be an integer between 1 and ${String(MAX_BATCH_MESSAGES)}.`);
   }
   return requested;
 }
@@ -109,26 +104,15 @@ export class DlqReplayService {
 
     if (isLiveMutation) {
       if (!confirmed) {
-        throw new AppError({
-          code: 'CONFIGURATION_ERROR',
-          message:
-            'Live DLQ replay requires explicit operator confirmation (confirmed=true / --confirm).',
-          statusCode: 400,
-        });
+        throw new Error(
+          'Live DLQ replay requires explicit operator confirmation (confirmed=true / --confirm).',
+        );
       }
       if (!options.replayedBy || options.replayedBy.trim().length === 0) {
-        throw new AppError({
-          code: 'CONFIGURATION_ERROR',
-          message: 'Live DLQ replay requires non-empty replayedBy operator identifier.',
-          statusCode: 400,
-        });
+        throw new Error('Live DLQ replay requires non-empty replayedBy operator identifier.');
       }
       if (!options.reason || options.reason.trim().length === 0) {
-        throw new AppError({
-          code: 'CONFIGURATION_ERROR',
-          message: 'Live DLQ replay requires a non-empty audit reason.',
-          statusCode: 400,
-        });
+        throw new Error('Live DLQ replay requires a non-empty audit reason.');
       }
     }
 

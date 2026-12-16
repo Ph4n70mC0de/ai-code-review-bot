@@ -69,7 +69,9 @@ function createFakeRepo(params?: {
     jobs.set(job.reviewId, job);
   }
   const installations = new Map<number, InstallationStatus>(
-    Object.entries(params?.installations ?? { 101: 'active' }).map(([k, v]) => [Number(k), v]),
+    Object.entries(params?.installations ?? { 101: 'active' }).map(
+      ([k, v]): readonly [number, InstallationStatus] => [Number(k), v as InstallationStatus],
+    ),
   );
   const publications = new Map<string, PublicationRecord>();
   for (const pub of params?.publications ?? []) {

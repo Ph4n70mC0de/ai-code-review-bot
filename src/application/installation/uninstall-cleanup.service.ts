@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { isCancellableOnUninstall } from '../../domain/review/state-machine.js';
-import { AppError } from '../../shared/errors.js';
 import type { Logger } from '../../shared/logger.js';
 import type { InstallationCleanupRepository } from './ports.js';
 
@@ -71,38 +70,25 @@ export class UninstallCleanupService {
 
   async cleanupInstallation(input: CleanupInstallationInput): Promise<CleanupInstallationResult> {
     if (!Number.isInteger(input.installationId) || input.installationId <= 0) {
-      throw new AppError({
-        code: 'CONFIGURATION_ERROR',
-        message: 'installationId must be a positive integer.',
-        statusCode: 400,
-      });
+      throw new Error('installationId must be a positive integer.');
     }
 
     if (!input.dryRun && !input.confirmed) {
-      throw new AppError({
-        code: 'CONFIGURATION_ERROR',
-        message:
-          'Destructive installation cleanup requires explicit confirmation (confirmed=true / --confirm).',
-        statusCode: 400,
-      });
+      throw new Error(
+        'Destructive installation cleanup requires explicit confirmation (confirmed=true / --confirm).',
+      );
     }
 
     const retentionDays = input.auditRetentionDays ?? DEFAULT_AUDIT_RETENTION_DAYS;
     if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 365) {
-      throw new AppError({
-        code: 'CONFIGURATION_ERROR',
-        message: 'auditRetentionDays must be an integer between 1 and 365.',
-        statusCode: 400,
-      });
+      throw new Error('auditRetentionDays must be an integer between 1 and 365.');
     }
 
     const installationStatus = await this.repository.getInstallationStatus(input.installationId);
     if (input.trigger === 'operator_cli' && installationStatus === 'active' && !input.dryRun) {
-      throw new AppError({
-        code: 'CONFIGURATION_ERROR',
-        message: `Refusing destructive CLI cleanup while installation ${String(input.installationId)} is active. Uninstall or suspend first.`,
-        statusCode: 400,
-      });
+      throw new Error(
+        `Refusing destructive CLI cleanup while installation ${String(input.installationId)} is active. Uninstall or suspend first.`,
+      );
     }
 
     const items = await this.repository.listInstallationItems(input.installationId);
