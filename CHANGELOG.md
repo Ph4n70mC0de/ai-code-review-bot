@@ -51,3 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Safe GitHub Markdown/HTML output sanitizer (`src/domain/finding/output-sanitizer.ts`), finding path/line/evidence validator (`src/domain/finding/validator.ts`), and static+AI cross-source deduplicator (`src/domain/finding/deduplicator.ts`).
   - Publication selection policy (`src/domain/policies/publication-policy.ts`) enforcing Section 9.3 confidence thresholds, repository profile/category filters, inline comment caps, and Check Run conclusion mapping.
   - `FindingValidationService` (`src/application/review-orchestrator/finding-validation.service.ts`) with unit tests and adversarial finding-validation security tests (`tests/security/finding-validation-security.test.ts`).
+- Milestone I GitHub Check Run and Pull Request Review publishing:
+  - Check Run and inline review comment formatters (`src/application/publication/formatters.ts`) implementing Section 14.1–14.3 templates with payload size caps and partial-review disclosure.
+  - `GitHubReviewPublisher` (`src/application/publication/github-review.publisher.ts`) publishing a Check Run and single consolidated `COMMENT` PR review with automatic HTTP 422 in-place Check Run fallback (`PARTIAL`).
+  - `DefaultReviewPipeline` (`src/application/review-orchestrator/default-review.pipeline.ts`) and full production wiring in `src/handlers/review-worker.handler.ts` replacing the pending pipeline stub.
+  - End-to-end pipeline integration tests (`tests/integration/review-pipeline.integration.test.ts`, `npm run test:integration`) covering inline/Check Run publication, SQS duplicate idempotency, clean PRs, mid-review stale head SHA superseding, OpenAI outages, and GitHub 422 fallback.

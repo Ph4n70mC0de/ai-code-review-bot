@@ -15,6 +15,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:unit": "vitest run tests/unit",
+    "test:integration": "vitest run tests/integration",
     "test:eval": "vitest run tests/evaluation",
     "test:infra": "vitest run tests/unit/infra",
     "test:coverage": "vitest run --coverage",
