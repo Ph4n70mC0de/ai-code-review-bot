@@ -29,3 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Bounded exponential-backoff retry and failure classification policy (`src/domain/policies/retry-policy.ts`).
   - `ReviewWorkerService` orchestration with optimistic locking, installation eligibility checks, pre-analysis/pre-publication fresh head-SHA checks, publication idempotency, stage telemetry, and SQS partial batch failures (`src/application/review-orchestrator/`).
   - `DynamoDbReviewJobRepository` (`src/adapters/persistence/dynamodb-review-job.repository.ts`) and wired `src/handlers/review-worker.handler.ts` with unit tests.
+- Milestone E GitHub context adapter and diff mapping:
+  - Unified diff patch parser (`src/domain/review/diff-parser.ts`) and PR context domain contracts (`src/domain/review/context.types.ts`).
+  - File exclusion, secret-path protection, path-traversal guards, TypeScript/JavaScript/Python detection, and security-priority scoring (`src/domain/policies/file-filter.ts`).
+  - `GitHubClient` port (`src/application/review-orchestrator/github.port.ts`) and `PrContextService` (`src/application/review-orchestrator/pr-context.service.ts`) with budget enforcement and partial-review disclosure.
+  - Secrets Manager GitHub App credentials provider, installation-scoped token cache, GitHub rate-limit/error mapper, and `OctokitGitHubClient` with recorded REST contract fixtures and tests.

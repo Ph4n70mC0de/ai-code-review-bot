@@ -1,0 +1,18 @@
+{
+  "number": 42,
+  "title": "feat(auth): validate session token and add python helper",
+  "body": "Adds token expiry validation and a python utility.",
+  "state": "open",
+  "draft": false,
+  "base": {
+    "ref": "main",
+    "sha": "base000111222"
+  },
+  "head": {
+    "ref": "feat/auth-validation",
+    "sha": "head999888777"
+  },
+  "user": {
+    "login": "contributor-1"
+  }
+}

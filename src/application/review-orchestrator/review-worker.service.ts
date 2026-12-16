@@ -164,10 +164,10 @@ export class ReviewWorkerService {
     let currentState: ReviewJobState = claimResult.job.status;
     const attempt = claimResult.job.attemptCount;
     const totalStartMs = Date.now();
-    let fetchContextMs = 0;
-    let analyzeMs = 0;
-    let validateMs = 0;
-    let publishMs = 0;
+    let fetchContextMs: number;
+    let analyzeMs: number;
+    let validateMs: number;
+    let publishMs: number;
 
     try {
       // 1. Pre-analysis freshness check

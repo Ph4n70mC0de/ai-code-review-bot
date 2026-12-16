@@ -1,0 +1,41 @@
+[
+  {
+    "filename": "src/auth/verify.ts",
+    "status": "modified",
+    "additions": 3,
+    "deletions": 1,
+    "changes": 4,
+    "patch": "@@ -10,4 +10,6 @@ export function verifyToken(token: string): boolean {\n-  return token.length > 0;\n+  if (!token || token.trim().length === 0) {\n+    return false;\n+  }\n+  return token.startsWith('tok_');\n }"
+  },
+  {
+    "filename": "scripts/helper.py",
+    "status": "added",
+    "additions": 2,
+    "deletions": 0,
+    "changes": 2,
+    "patch": "@@ -0,0 +1,2 @@\n+def normalize_id(raw: str) -> str:\n+    return raw.strip().lower()"
+  },
+  {
+    "filename": "package-lock.json",
+    "status": "modified",
+    "additions": 200,
+    "deletions": 150,
+    "changes": 350,
+    "patch": "@@ -1,3 +1,3 @@\n {\n-  \"lockfileVersion\": 2\n+  \"lockfileVersion\": 3\n }"
+  },
+  {
+    "filename": ".env",
+    "status": "added",
+    "additions": 1,
+    "deletions": 0,
+    "changes": 1,
+    "patch": "@@ -0,0 +1 @@\n+API_KEY=secret"
+  },
+  {
+    "filename": "assets/logo.png",
+    "status": "added",
+    "additions": 0,
+    "deletions": 0,
+    "changes": 0
+  }
+]
