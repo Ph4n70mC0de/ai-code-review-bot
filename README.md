@@ -67,12 +67,14 @@ Available scripts:
 - `npm run format` / `npm run format:check` — Check or apply Prettier formatting.
 - `npm run lint` — Run ESLint across TypeScript and configuration files.
 - `npm run typecheck` — Run strict TypeScript type checking (`tsc --noEmit`).
-- `npm test` / `npm run test:unit` / `npm run test:coverage` — Run Vitest test suites.
+- `npm test` / `npm run test:unit` / `npm run test:infra` / `npm run test:coverage` — Run Vitest test suites.
 - `npm run build` — Compile `src/` into `dist/`.
-- `npm run check` — Run formatting, lint, typecheck, tests, and build in sequence.
+- `npm run cdk:synth` — Build and synthesize the AWS CDK stack template.
+- `npm run check` — Run formatting, lint, typecheck, tests, build, and CDK synthesis in sequence.
 
 ## Milestone Roadmap
 
-- **Milestone A — Project foundation and CI:** In progress (docs, ADRs, TypeScript/ESLint/Prettier/Vitest tooling, `src/shared` error/logger/config primitives, GitHub Actions CI).
-- **Milestone B — AWS CDK infrastructure and isolated IAM roles:** Planned next.
-- **Milestones C–J — Webhook ingestion, GitHub context & diff mapping, job state machine, hybrid static analyzer, OpenAI review engine, Check Run & PR review publication, security hardening, and capacity validation:** Planned sequentially per [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
+- **Milestone A — Project foundation and CI:** Complete (docs, ADRs, TypeScript/ESLint/Prettier/Vitest tooling, `src/shared` error/logger/config primitives, GitHub Actions CI).
+- **Milestone B — AWS CDK infrastructure and isolated IAM roles:** Complete (KMS encryption, DynamoDB + Streams + GSI1, transactional outbox dispatcher + EventBridge reconciler, SQS + DLQs, 24h-TTL S3 artifacts bucket, HTTP API, Secrets Manager entries, 4 isolated least-privilege IAM roles, CloudWatch alarms, and CDK assertion tests).
+- **Milestone C — GitHub App webhook validation and delivery deduplication:** Planned next.
+- **Milestones D–J — SQS worker & state machine, GitHub context & diff mapping, hybrid static analyzer, OpenAI review engine, Check Run & PR review publication, security hardening, and capacity validation:** Planned sequentially per [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).

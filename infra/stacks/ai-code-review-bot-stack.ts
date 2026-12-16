@@ -1,0 +1,554 @@
+import * as path from 'node:path';
+import * as cdk from 'aws-cdk-lib';
+import * as apigwv2 from 'aws-cdk-lib/aws-apigatewayv2';
+import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
+import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
+import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
+import * as events from 'aws-cdk-lib/aws-events';
+import * as targets from 'aws-cdk-lib/aws-events-targets';
+import * as iam from 'aws-cdk-lib/aws-iam';
+import * as kms from 'aws-cdk-lib/aws-kms';
+import * as lambda from 'aws-cdk-lib/aws-lambda';
+import { DynamoEventSource, SqsDlq, SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
+import * as logs from 'aws-cdk-lib/aws-logs';
+import * as s3 from 'aws-cdk-lib/aws-s3';
+import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
+import * as sqs from 'aws-cdk-lib/aws-sqs';
+import { type Construct } from 'constructs';
+import { type EnvironmentConfig, validateEnvironmentConfig } from '../config/environment.js';
+
+export interface AiCodeReviewBotStackProps extends cdk.StackProps {
+  readonly config: EnvironmentConfig;
+  readonly lambdaCode?: lambda.Code | undefined;
+}
+
+function mapLogRetention(days: 14 | 30 | 90): logs.RetentionDays {
+  switch (days) {
+    case 14:
+      return logs.RetentionDays.TWO_WEEKS;
+    case 30:
+      return logs.RetentionDays.ONE_MONTH;
+    case 90:
+      return logs.RetentionDays.THREE_MONTHS;
+  }
+}
+
+function createLambdaRole(
+  scope: Construct,
+  id: string,
+  description: string,
+  logGroup: logs.ILogGroup,
+): iam.Role {
+  const role = new iam.Role(scope, id, {
+    assumedBy: new iam.ServicePrincipal('lambda.amazonaws.com'),
+    description,
+  });
+
+  role.addToPolicy(
+    new iam.PolicyStatement({
+      actions: ['logs:CreateLogStream', 'logs:PutLogEvents'],
+      resources: [`${logGroup.logGroupArn}:*`],
+    }),
+  );
+
+  return role;
+}
+
+export class AiCodeReviewBotStack extends cdk.Stack {
+  public readonly webhookApi: apigwv2.HttpApi;
+  public readonly reviewJobsTable: dynamodb.Table;
+  public readonly reviewQueue: sqs.Queue;
+  public readonly reviewDlq: sqs.Queue;
+  public readonly outboxStreamDlq: sqs.Queue;
+  public readonly artifactsBucket: s3.Bucket | undefined;
+
+  constructor(scope: Construct, id: string, props: AiCodeReviewBotStackProps) {
+    super(scope, id, props);
+
+    const config = validateEnvironmentConfig(props.config);
+    const removalPolicy =
+      config.removalPolicy === 'destroy' ? cdk.RemovalPolicy.DESTROY : cdk.RemovalPolicy.RETAIN;
+    const logRetention = mapLogRetention(config.logRetentionDays);
+
+    const code =
+      props.lambdaCode ??
+      lambda.Code.fromAsset(path.resolve(import.meta.dirname, '..', '..', 'dist'));
+
+    // Customer-managed KMS key with automatic rotation for DynamoDB, SQS, Secrets Manager, and S3
+    const encryptionKey = new kms.Key(this, 'DataEncryptionKey', {
+      description: `AI Code Review Bot data encryption key (${config.envName})`,
+      enableKeyRotation: true,
+      removalPolicy,
+    });
+
+    // Secrets Manager entries (actual secret values must be populated/rotated out-of-band)
+    const githubWebhookSecret = new secretsmanager.Secret(this, 'GithubWebhookSecret', {
+      description: 'GitHub App webhook HMAC SHA-256 secret',
+      encryptionKey,
+      removalPolicy,
+    });
+
+    const githubAppPrivateKeySecret = new secretsmanager.Secret(this, 'GithubAppPrivateKeySecret', {
+      description: 'GitHub App PEM private key and App ID configuration',
+      encryptionKey,
+      removalPolicy,
+    });
+
+    const openAiApiKeySecret = new secretsmanager.Secret(this, 'OpenAiApiKeySecret', {
+      description: 'OpenAI API key for AI ReviewProvider',
+      encryptionKey,
+      removalPolicy,
+    });
+
+    // DynamoDB single-table store for deliveries, jobs, outbox items, installations, and publications
+    this.reviewJobsTable = new dynamodb.Table(this, 'ReviewJobsTable', {
+      partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'sk', type: dynamodb.AttributeType.STRING },
+      billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+      stream: dynamodb.StreamViewType.NEW_AND_OLD_IMAGES,
+      timeToLiveAttribute: 'ttl',
+      encryption: dynamodb.TableEncryption.CUSTOMER_MANAGED,
+      encryptionKey,
+      pointInTimeRecoverySpecification: {
+        pointInTimeRecoveryEnabled: config.pointInTimeRecovery,
+      },
+      removalPolicy,
+    });
+
+    this.reviewJobsTable.addGlobalSecondaryIndex({
+      indexName: 'GSI1',
+      partitionKey: { name: 'gsi1pk', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'gsi1sk', type: dynamodb.AttributeType.STRING },
+      projectionType: dynamodb.ProjectionType.ALL,
+    });
+
+    // Dead-letter queues and primary review SQS queue
+    this.reviewDlq = new sqs.Queue(this, 'ReviewDeadLetterQueue', {
+      encryption: sqs.QueueEncryption.KMS,
+      encryptionMasterKey: encryptionKey,
+      enforceSSL: true,
+      retentionPeriod: cdk.Duration.days(14),
+      removalPolicy,
+    });
+
+    this.outboxStreamDlq = new sqs.Queue(this, 'OutboxStreamDeadLetterQueue', {
+      encryption: sqs.QueueEncryption.KMS,
+      encryptionMasterKey: encryptionKey,
+      enforceSSL: true,
+      retentionPeriod: cdk.Duration.days(14),
+      removalPolicy,
+    });
+
+    this.reviewQueue = new sqs.Queue(this, 'ReviewQueue', {
+      encryption: sqs.QueueEncryption.KMS,
+      encryptionMasterKey: encryptionKey,
+      enforceSSL: true,
+      visibilityTimeout: cdk.Duration.seconds(config.sqsVisibilityTimeoutSeconds),
+      retentionPeriod: cdk.Duration.days(4),
+      deadLetterQueue: {
+        queue: this.reviewDlq,
+        maxReceiveCount: config.sqsMaxReceiveCount,
+      },
+      removalPolicy,
+    });
+
+    // Optional short-lived encrypted artifacts bucket (24-hour expiration)
+    if (config.enableArtifactsBucket) {
+      this.artifactsBucket = new s3.Bucket(this, 'ArtifactsBucket', {
+        blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+        enforceSSL: true,
+        encryption: s3.BucketEncryption.KMS,
+        encryptionKey,
+        lifecycleRules: [
+          {
+            id: 'ExpireTemporaryArtifactsAfter24Hours',
+            enabled: true,
+            expiration: cdk.Duration.days(1),
+          },
+        ],
+        removalPolicy,
+      });
+    }
+
+    // Explicit CloudWatch LogGroups for each Lambda and API Gateway access logs
+    const webhookLogGroup = new logs.LogGroup(this, 'WebhookLogGroup', {
+      retention: logRetention,
+      removalPolicy,
+    });
+    const outboxDispatcherLogGroup = new logs.LogGroup(this, 'OutboxDispatcherLogGroup', {
+      retention: logRetention,
+      removalPolicy,
+    });
+    const outboxReconcilerLogGroup = new logs.LogGroup(this, 'OutboxReconcilerLogGroup', {
+      retention: logRetention,
+      removalPolicy,
+    });
+    const reviewWorkerLogGroup = new logs.LogGroup(this, 'ReviewWorkerLogGroup', {
+      retention: logRetention,
+      removalPolicy,
+    });
+    const apiAccessLogGroup = new logs.LogGroup(this, 'WebhookApiAccessLogGroup', {
+      retention: logRetention,
+      removalPolicy,
+    });
+
+    // 1. Webhook Lambda + isolated IAM role (webhook secret + transactional DynamoDB writes only)
+    const webhookRole = createLambdaRole(
+      this,
+      'WebhookLambdaRole',
+      'Least-privilege role for GitHub webhook ingress Lambda',
+      webhookLogGroup,
+    );
+    webhookRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ['secretsmanager:GetSecretValue'],
+        resources: [githubWebhookSecret.secretArn],
+      }),
+    );
+    webhookRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: [
+          'dynamodb:GetItem',
+          'dynamodb:PutItem',
+          'dynamodb:UpdateItem',
+          'dynamodb:ConditionCheckItem',
+        ],
+        resources: [this.reviewJobsTable.tableArn],
+      }),
+    );
+    webhookRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ['kms:Decrypt', 'kms:Encrypt', 'kms:GenerateDataKey*'],
+        resources: [encryptionKey.keyArn],
+      }),
+    );
+
+    const webhookFunction = new lambda.Function(this, 'WebhookFunction', {
+      runtime: lambda.Runtime.NODEJS_22_X,
+      handler: 'handlers/webhook.handler.handler',
+      code,
+      role: webhookRole,
+      logGroup: webhookLogGroup,
+      timeout: cdk.Duration.seconds(config.webhookLambdaTimeoutSeconds),
+      memorySize: 256,
+      environment: {
+        APP_ENV: config.envName,
+        LOG_LEVEL: 'info',
+        TABLE_NAME: this.reviewJobsTable.tableName,
+        GITHUB_WEBHOOK_SECRET_ARN: githubWebhookSecret.secretArn,
+      },
+    });
+
+    // 2. Outbox Dispatcher Lambda + isolated IAM role (stream read + SQS send + table update; NO secrets, NO S3)
+    const outboxDispatcherRole = createLambdaRole(
+      this,
+      'OutboxDispatcherLambdaRole',
+      'Least-privilege role for DynamoDB Stream outbox dispatcher Lambda',
+      outboxDispatcherLogGroup,
+    );
+    this.reviewJobsTable.grantStreamRead(outboxDispatcherRole);
+    outboxDispatcherRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ['dynamodb:GetItem', 'dynamodb:UpdateItem'],
+        resources: [this.reviewJobsTable.tableArn],
+      }),
+    );
+    outboxDispatcherRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ['sqs:SendMessage'],
+        resources: [this.reviewQueue.queueArn, this.outboxStreamDlq.queueArn],
+      }),
+    );
+    outboxDispatcherRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ['kms:Decrypt', 'kms:Encrypt', 'kms:GenerateDataKey*'],
+        resources: [encryptionKey.keyArn],
+      }),
+    );
+
+    const outboxDispatcherFunction = new lambda.Function(this, 'OutboxDispatcherFunction', {
+      runtime: lambda.Runtime.NODEJS_22_X,
+      handler: 'handlers/outbox-dispatcher.handler.handler',
+      code,
+      role: outboxDispatcherRole,
+      logGroup: outboxDispatcherLogGroup,
+      timeout: cdk.Duration.seconds(config.outboxDispatcherTimeoutSeconds),
+      memorySize: 256,
+      environment: {
+        APP_ENV: config.envName,
+        LOG_LEVEL: 'info',
+        TABLE_NAME: this.reviewJobsTable.tableName,
+        REVIEW_QUEUE_URL: this.reviewQueue.queueUrl,
+      },
+    });
+
+    outboxDispatcherFunction.addEventSource(
+      new DynamoEventSource(this.reviewJobsTable as dynamodb.ITable, {
+        startingPosition: lambda.StartingPosition.TRIM_HORIZON,
+        batchSize: 10,
+        reportBatchItemFailures: true,
+        bisectBatchOnError: true,
+        retryAttempts: 3,
+        onFailure: new SqsDlq(this.outboxStreamDlq),
+        filters: [
+          lambda.FilterCriteria.filter({
+            eventName: lambda.FilterRule.isEqual('INSERT') as unknown,
+            dynamodb: {
+              NewImage: {
+                entityType: {
+                  S: lambda.FilterRule.isEqual('OUTBOX') as unknown,
+                },
+              },
+            },
+          }),
+        ],
+      }),
+    );
+
+    // 3. Outbox Reconciler Lambda + isolated IAM role (GSI1 Query + UpdateItem + SQS send; NO Scan, NO secrets)
+    const outboxReconcilerRole = createLambdaRole(
+      this,
+      'OutboxReconcilerLambdaRole',
+      'Least-privilege role for scheduled outbox reconciler Lambda',
+      outboxReconcilerLogGroup,
+    );
+    outboxReconcilerRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ['dynamodb:Query'],
+        resources: [`${this.reviewJobsTable.tableArn}/index/GSI1`],
+      }),
+    );
+    outboxReconcilerRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ['dynamodb:UpdateItem'],
+        resources: [this.reviewJobsTable.tableArn],
+      }),
+    );
+    outboxReconcilerRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ['sqs:SendMessage'],
+        resources: [this.reviewQueue.queueArn],
+      }),
+    );
+    outboxReconcilerRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ['kms:Decrypt', 'kms:Encrypt', 'kms:GenerateDataKey*'],
+        resources: [encryptionKey.keyArn],
+      }),
+    );
+
+    const outboxReconcilerFunction = new lambda.Function(this, 'OutboxReconcilerFunction', {
+      runtime: lambda.Runtime.NODEJS_22_X,
+      handler: 'handlers/outbox-reconciler.handler.handler',
+      code,
+      role: outboxReconcilerRole,
+      logGroup: outboxReconcilerLogGroup,
+      timeout: cdk.Duration.seconds(config.outboxReconcilerTimeoutSeconds),
+      memorySize: 256,
+      environment: {
+        APP_ENV: config.envName,
+        LOG_LEVEL: 'info',
+        TABLE_NAME: this.reviewJobsTable.tableName,
+        REVIEW_QUEUE_URL: this.reviewQueue.queueUrl,
+      },
+    });
+
+    new events.Rule(this, 'OutboxReconcilerSchedule', {
+      schedule: events.Schedule.rate(cdk.Duration.minutes(config.outboxReconcileScheduleMinutes)),
+      targets: [new targets.LambdaFunction(outboxReconcilerFunction)],
+    });
+
+    // 4. Review Worker Lambda + isolated IAM role (SQS consume, DynamoDB Query/Get/Put/Update, App private key & OpenAI key ONLY, optional S3)
+    const reviewWorkerRole = createLambdaRole(
+      this,
+      'ReviewWorkerLambdaRole',
+      'Least-privilege role for SQS pull-request review worker Lambda',
+      reviewWorkerLogGroup,
+    );
+    reviewWorkerRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: [
+          'sqs:ReceiveMessage',
+          'sqs:DeleteMessage',
+          'sqs:GetQueueAttributes',
+          'sqs:ChangeMessageVisibility',
+        ],
+        resources: [this.reviewQueue.queueArn],
+      }),
+    );
+    reviewWorkerRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: [
+          'dynamodb:GetItem',
+          'dynamodb:PutItem',
+          'dynamodb:UpdateItem',
+          'dynamodb:Query',
+          'dynamodb:ConditionCheckItem',
+        ],
+        resources: [this.reviewJobsTable.tableArn, `${this.reviewJobsTable.tableArn}/index/*`],
+      }),
+    );
+    reviewWorkerRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ['secretsmanager:GetSecretValue'],
+        resources: [githubAppPrivateKeySecret.secretArn, openAiApiKeySecret.secretArn],
+      }),
+    );
+    if (this.artifactsBucket) {
+      reviewWorkerRole.addToPolicy(
+        new iam.PolicyStatement({
+          actions: ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'],
+          resources: [`${this.artifactsBucket.bucketArn}/*`],
+        }),
+      );
+    }
+    reviewWorkerRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ['kms:Decrypt', 'kms:Encrypt', 'kms:GenerateDataKey*'],
+        resources: [encryptionKey.keyArn],
+      }),
+    );
+
+    const workerEnvironment: Record<string, string> = {
+      APP_ENV: config.envName,
+      LOG_LEVEL: 'info',
+      TABLE_NAME: this.reviewJobsTable.tableName,
+      GITHUB_APP_PRIVATE_KEY_SECRET_ARN: githubAppPrivateKeySecret.secretArn,
+      OPENAI_API_KEY_SECRET_ARN: openAiApiKeySecret.secretArn,
+      OPENAI_MODEL: config.openaiModel,
+    };
+    if (this.artifactsBucket) {
+      workerEnvironment['ARTIFACTS_BUCKET_NAME'] = this.artifactsBucket.bucketName;
+    }
+
+    const reviewWorkerFunction = new lambda.Function(this, 'ReviewWorkerFunction', {
+      runtime: lambda.Runtime.NODEJS_22_X,
+      handler: 'handlers/review-worker.handler.handler',
+      code,
+      role: reviewWorkerRole,
+      logGroup: reviewWorkerLogGroup,
+      timeout: cdk.Duration.seconds(config.workerLambdaTimeoutSeconds),
+      memorySize: 1024,
+      environment: workerEnvironment,
+    });
+
+    reviewWorkerFunction.addEventSource(
+      new SqsEventSource(this.reviewQueue, {
+        batchSize: config.workerBatchSize,
+        reportBatchItemFailures: true,
+        maxConcurrency: config.workerMaxConcurrency,
+      }),
+    );
+
+    // Public API Gateway HTTP API exposing only POST /webhooks/github and GET /health
+    this.webhookApi = new apigwv2.HttpApi(this, 'WebhookHttpApi', {
+      createDefaultStage: false,
+      description: `AI Code Review Bot webhook API (${config.envName})`,
+    });
+
+    new apigwv2.HttpStage(this, 'WebhookDefaultStage', {
+      httpApi: this.webhookApi,
+      autoDeploy: true,
+      throttle: {
+        rateLimit: config.apiThrottleRateLimit,
+        burstLimit: config.apiThrottleBurstLimit,
+      },
+      accessLogSettings: {
+        destination: new apigwv2.LogGroupLogDestination(apiAccessLogGroup),
+      },
+    });
+
+    const webhookIntegration = new HttpLambdaIntegration('WebhookIntegration', webhookFunction);
+    this.webhookApi.addRoutes({
+      path: '/webhooks/github',
+      methods: [apigwv2.HttpMethod.POST],
+      integration: webhookIntegration,
+    });
+    this.webhookApi.addRoutes({
+      path: '/health',
+      methods: [apigwv2.HttpMethod.GET],
+      integration: webhookIntegration,
+    });
+
+    // Core CloudWatch Alarms (Section 18.3)
+    new cloudwatch.Alarm(this, 'WebhookErrorsAlarm', {
+      metric: webhookFunction.metricErrors({ period: cdk.Duration.minutes(5) }),
+      threshold: 5,
+      evaluationPeriods: 1,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'Webhook ingress Lambda errors exceeded threshold',
+    });
+
+    new cloudwatch.Alarm(this, 'WebhookThrottlesAlarm', {
+      metric: webhookFunction.metricThrottles({ period: cdk.Duration.minutes(5) }),
+      threshold: 1,
+      evaluationPeriods: 1,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'Webhook ingress Lambda throttled',
+    });
+
+    new cloudwatch.Alarm(this, 'ReviewQueueAgeAlarm', {
+      metric: this.reviewQueue.metricApproximateAgeOfOldestMessage({
+        period: cdk.Duration.minutes(1),
+      }),
+      threshold: config.queueAgeAlarmSeconds,
+      evaluationPeriods: 2,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'Review queue oldest message age exceeded SLA threshold',
+    });
+
+    new cloudwatch.Alarm(this, 'ReviewDlqNotEmptyAlarm', {
+      metric: this.reviewDlq.metricApproximateNumberOfMessagesVisible({
+        period: cdk.Duration.minutes(1),
+      }),
+      threshold: 1,
+      evaluationPeriods: 1,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'Review dead-letter queue contains failed jobs',
+    });
+
+    new cloudwatch.Alarm(this, 'OutboxStreamDlqNotEmptyAlarm', {
+      metric: this.outboxStreamDlq.metricApproximateNumberOfMessagesVisible({
+        period: cdk.Duration.minutes(1),
+      }),
+      threshold: 1,
+      evaluationPeriods: 1,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'Outbox stream dead-letter queue contains failed records',
+    });
+
+    new cloudwatch.Alarm(this, 'WorkerErrorsAlarm', {
+      metric: reviewWorkerFunction.metricErrors({ period: cdk.Duration.minutes(5) }),
+      threshold: 5,
+      evaluationPeriods: 1,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'Review worker Lambda errors exceeded threshold',
+    });
+
+    new cloudwatch.Alarm(this, 'WorkerThrottlesAlarm', {
+      metric: reviewWorkerFunction.metricThrottles({ period: cdk.Duration.minutes(5) }),
+      threshold: 1,
+      evaluationPeriods: 1,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'Review worker Lambda throttled',
+    });
+
+    // Stack outputs
+    new cdk.CfnOutput(this, 'WebhookApiUrl', {
+      value: this.webhookApi.apiEndpoint,
+      description: 'Base URL for the GitHub webhook HTTP API',
+    });
+    new cdk.CfnOutput(this, 'ReviewJobsTableName', {
+      value: this.reviewJobsTable.tableName,
+    });
+    new cdk.CfnOutput(this, 'ReviewQueueUrl', {
+      value: this.reviewQueue.queueUrl,
+    });
+    new cdk.CfnOutput(this, 'ReviewDlqUrl', {
+      value: this.reviewDlq.queueUrl,
+    });
+    new cdk.CfnOutput(this, 'OutboxStreamDlqUrl', {
+      value: this.outboxStreamDlq.queueUrl,
+    });
+  }
+}
