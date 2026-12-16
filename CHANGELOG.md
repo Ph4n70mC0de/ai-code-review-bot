@@ -61,3 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Capacity & burst load suite (`tests/load/capacity-simulation.ts`, `tests/load/capacity.load.test.ts`, `npm run test:load`) demonstrating 500+ unique completed PRs (reporting head-SHA revisions and duplicate redeliveries separately), 50-PR burst per-installation fairness, and emergency kill switches.
   - Security hardening audit suite (`tests/security/security-hardening.test.ts`), automated release-readiness CLI (`scripts/check-release-readiness.ts`, `npm run release:check`), and CI pipeline gate (`.github/workflows/ci.yml`).
   - Completed all 10 AWS/GitHub operational procedures in `docs/OPERATIONS_RUNBOOK.md` and added ADRs `0006`–`0010` (`docs/adr/`).
+- Release-readiness deployment automation and end-to-end verification:
+  - Added post-deploy endpoint smoke check script (`scripts/smoke-check-endpoint.ts`, `npm run smoke:endpoint`) and TDD unit suite (`tests/unit/scripts/smoke-check-endpoint.test.ts`).
+  - Added deterministic full-stack Section 16.4 E2E suite plus gated `E2E_LIVE=true` deployed endpoint check (`tests/e2e/e2e-harness.ts`, `tests/e2e/workflow.e2e.test.ts`, `npm run test:e2e`).
+  - Added GitHub OIDC staging and manual-approval production CD workflow (`.github/workflows/deploy.yml`).
+  - Added AWS/CDK setup, GitHub App provisioning, OIDC trust policy, rollout, and rollback documentation in `docs/DEPLOYMENT_GUIDE.md`.

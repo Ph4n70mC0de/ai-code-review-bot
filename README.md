@@ -67,11 +67,17 @@ Available scripts:
 - `npm run format` / `npm run format:check` — Check or apply Prettier formatting.
 - `npm run lint` — Run ESLint across TypeScript and configuration files.
 - `npm run typecheck` — Run strict TypeScript type checking (`tsc --noEmit`).
-- `npm test` / `npm run test:unit` / `npm run test:integration` / `npm run test:eval` / `npm run test:load` / `npm run test:infra` / `npm run test:coverage` — Run Vitest test suites.
+- `npm test` / `npm run test:unit` / `npm run test:integration` / `npm run test:e2e` / `npm run test:eval` / `npm run test:load` / `npm run test:infra` / `npm run test:coverage` — Run Vitest test suites (set `E2E_LIVE=true` and `E2E_BASE_URL` for live deployed endpoint checks in `test:e2e`).
 - `npm run release:check` — Run release-readiness security, parity, and configuration checks.
+- `npm run smoke:endpoint -- --url <https://...>` — Run post-deploy health, signature rejection, and optional signed ping verification (`SMOKE_WEBHOOK_SECRET`).
 - `npm run build` — Compile `src/` into `dist/`.
 - `npm run cdk:synth` — Build and synthesize the AWS CDK stack template.
 - `npm run check` — Run formatting, lint, typecheck, tests, build, and CDK synthesis in sequence.
+
+## Deployment
+
+- Automated OIDC CI/CD workflow: [.github/workflows/deploy.yml](.github/workflows/deploy.yml) (auto-deploys staging on `main` push; manual-approval gate for `production` via `workflow_dispatch`).
+- Full AWS, GitHub App, secret bootstrap, rollout, and rollback instructions: [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md).
 
 ## Milestone Roadmap
 

@@ -1,0 +1,122 @@
+name: Deploy
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: Target AWS deployment environment
+        required: true
+        default: staging
+        type: choice
+        options:
+          - staging
+          - production
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.event_name == 'workflow_dispatch' && inputs.target_env || 'staging' }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify Build, Tests, and CDK Synth
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run format:check
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run test
+      - run: npm run release:check
+      - run: npm run build
+      - run: npm run cdk:synth
+
+  deploy-staging:
+    name: Deploy Staging
+    needs: verify
+    if: github.event_name == 'push' || inputs.target_env == 'staging'
+    runs-on: ubuntu-latest
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Configure AWS credentials via GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+      - name: Deploy CDK staging stack
+        run: |
+          npx cdk deploy AiCodeReviewBot-staging \
+            -c env=staging \
+            --require-approval never \
+            --outputs-file cdk-outputs-staging.json
+      - name: Extract WebhookApiUrl and run post-deploy smoke + live E2E checks
+        env:
+          SMOKE_WEBHOOK_SECRET: ${{ secrets.STAGING_WEBHOOK_SECRET }}
+          E2E_WEBHOOK_SECRET: ${{ secrets.STAGING_WEBHOOK_SECRET }}
+        run: |
+          WEBHOOK_URL="$(node -e "const fs = require('node:fs'); const out = JSON.parse(fs.readFileSync('cdk-outputs-staging.json', 'utf8')); const stack = out['AiCodeReviewBot-staging'] ?? Object.values(out)[0] ?? {}; process.stdout.write(stack.WebhookApiUrl ?? '');")"
+          if [ -z "$WEBHOOK_URL" ]; then
+            echo "WebhookApiUrl output missing from cdk-outputs-staging.json" >&2
+            exit 1
+          fi
+          npm run smoke:endpoint -- --url "$WEBHOOK_URL"
+          E2E_LIVE=true E2E_BASE_URL="$WEBHOOK_URL" npm run test:e2e
+
+  deploy-production:
+    name: Deploy Production
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && inputs.target_env == 'production'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Configure AWS credentials via GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+      - name: Deploy CDK production stack
+        run: |
+          npx cdk deploy AiCodeReviewBot-production \
+            -c env=production \
+            --require-approval never \
+            --outputs-file cdk-outputs-production.json
+      - name: Extract WebhookApiUrl and run post-deploy smoke verification
+        env:
+          SMOKE_WEBHOOK_SECRET: ${{ secrets.PROD_WEBHOOK_SECRET }}
+        run: |
+          WEBHOOK_URL="$(node -e "const fs = require('node:fs'); const out = JSON.parse(fs.readFileSync('cdk-outputs-production.json', 'utf8')); const stack = out['AiCodeReviewBot-production'] ?? Object.values(out)[0] ?? {}; process.stdout.write(stack.WebhookApiUrl ?? '');")"
+          if [ -z "$WEBHOOK_URL" ]; then
+            echo "WebhookApiUrl output missing from cdk-outputs-production.json" >&2
+            exit 1
+          fi
+          npm run smoke:endpoint -- --url "$WEBHOOK_URL"
