@@ -1,0 +1,78 @@
+# AI Code Review Bot
+
+Serverless GitHub App that automatically reviews pull requests, suggests actionable improvements, detects security vulnerabilities, and provides contextual learning resources. Designed to process **500+ pull requests per week** across open-source communities using an event-driven, queue-backed AWS architecture.
+
+> **Status:** Milestone A (Project Foundation, Documentation, Shared Primitives, and CI)
+
+## Confirmed MVP Architecture Decisions
+
+- **Architecture:** Event-driven, serverless, queue-backed AWS stack (`API Gateway HTTP API` -> `Webhook Lambda` -> `DynamoDB Transactional Outbox` -> `Stream Dispatcher + Reconciler` -> `SQS/DLQ` -> `Review Worker Lambda`).
+- **Initial LLM provider:** OpenAI (`Responses API` + `Structured Outputs`) behind a provider-neutral `ReviewProvider` interface, configured via `OPENAI_API_KEY` (Secrets Manager in deployed environments) and `OPENAI_MODEL`.
+- **Target languages:** TypeScript / JavaScript and Python.
+- **Deterministic static analysis:** Hybrid `StaticAnalyzer` combining an always-enabled `BuiltInAnalyzer` (with native TypeScript/JS and Python deterministic rules) and an optional `SemgrepAdapter` so local tests and standard CI run without requiring a Semgrep binary.
+- **Untrusted code policy:** Pull-request code, diffs, commit messages, and documentation are treated strictly as untrusted data and are never executed in the MVP.
+
+## Repository Layout
+
+```text
+ai-code-review-bot/
+├── README.md
+├── CONTRIBUTING.md
+├── SECURITY.md
+├── CHANGELOG.md
+├── LICENSE
+├── docs/
+│   ├── IMPLEMENTATION_PLAN.md
+│   ├── ARCHITECTURE.md
+│   ├── OPERATIONS_RUNBOOK.md
+│   ├── THREAT_MODEL.md
+│   ├── DATA_RETENTION.md
+│   └── adr/
+├── infra/
+│   ├── stacks/
+│   └── config/
+├── src/
+│   ├── domain/
+│   ├── application/
+│   ├── adapters/
+│   ├── handlers/
+│   ├── prompts/
+│   ├── schemas/
+│   └── shared/
+├── resources/
+│   └── learning-catalogue/
+├── tests/
+│   ├── unit/
+│   ├── integration/
+│   ├── contract/
+│   ├── e2e/
+│   ├── security/
+│   ├── evaluation/
+│   ├── load/
+│   └── fixtures/
+└── scripts/
+```
+
+## Quickstart
+
+Requires **Node.js >= 22** (see [.nvmrc](.nvmrc)).
+
+```bash
+npm ci
+npm run check
+```
+
+Available scripts:
+
+- `npm run format` / `npm run format:check` — Check or apply Prettier formatting.
+- `npm run lint` — Run ESLint across TypeScript and configuration files.
+- `npm run typecheck` — Run strict TypeScript type checking (`tsc --noEmit`).
+- `npm test` / `npm run test:unit` / `npm run test:coverage` — Run Vitest test suites.
+- `npm run build` — Compile `src/` into `dist/`.
+- `npm run check` — Run formatting, lint, typecheck, tests, and build in sequence.
+
+## Milestone Roadmap
+
+- **Milestone A — Project foundation and CI:** In progress (docs, ADRs, TypeScript/ESLint/Prettier/Vitest tooling, `src/shared` error/logger/config primitives, GitHub Actions CI).
+- **Milestone B — AWS CDK infrastructure and isolated IAM roles:** Planned next.
+- **Milestones C–J — Webhook ingestion, GitHub context & diff mapping, job state machine, hybrid static analyzer, OpenAI review engine, Check Run & PR review publication, security hardening, and capacity validation:** Planned sequentially per [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
