@@ -277,10 +277,11 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
 
     expect(roleIds.size).toBe(4);
 
-    // 1. Webhook role: webhook secret ONLY, no SQS, no S3, no app private key or OpenAI key
+    // 1. Webhook role: webhook secret + GSI1 Query ONLY, no SQS, no S3, no app private key or OpenAI key
     const webhookStatements = getStatementsForRole(template, webhookRole);
     const webhookSerialized = JSON.stringify(webhookStatements);
     expect(webhookSerialized).toContain('secretsmanager:GetSecretValue');
+    expect(webhookSerialized).toContain('dynamodb:Query');
     expect(webhookSerialized).toContain(webhookSecretId);
     expect(webhookSerialized).not.toContain(privateKeySecretId);
     expect(webhookSerialized).not.toContain(openAiSecretId);

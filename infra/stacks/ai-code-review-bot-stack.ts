@@ -218,6 +218,12 @@ export class AiCodeReviewBotStack extends cdk.Stack {
     );
     webhookRole.addToPolicy(
       new iam.PolicyStatement({
+        actions: ['dynamodb:Query'],
+        resources: [`${this.reviewJobsTable.tableArn}/index/GSI1`],
+      }),
+    );
+    webhookRole.addToPolicy(
+      new iam.PolicyStatement({
         actions: ['kms:Decrypt', 'kms:Encrypt', 'kms:GenerateDataKey*'],
         resources: [encryptionKey.keyArn],
       }),
