@@ -34,3 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - File exclusion, secret-path protection, path-traversal guards, TypeScript/JavaScript/Python detection, and security-priority scoring (`src/domain/policies/file-filter.ts`).
   - `GitHubClient` port (`src/application/review-orchestrator/github.port.ts`) and `PrContextService` (`src/application/review-orchestrator/pr-context.service.ts`) with budget enforcement and partial-review disclosure.
   - Secrets Manager GitHub App credentials provider, installation-scoped token cache, GitHub rate-limit/error mapper, and `OctokitGitHubClient` with recorded REST contract fixtures and tests.
+- Milestone F deterministic static analyzer foundation:
+  - Canonical `CandidateFinding` domain types (`src/domain/finding/types.ts`), deterministic `buildStableFindingId`, and Zod `CandidateFindingSchema` (`src/schemas/finding.schema.ts`).
+  - `StaticAnalyzer` port (`src/application/review-orchestrator/scanner.port.ts`) distinguishing `completed`, `partial`, `unavailable`, and `failed`.
+  - Always-enabled `BuiltInStaticAnalyzer` (`src/adapters/scanner/builtin-rules.ts`, `builtin-analyzer.ts`) for TypeScript/JavaScript, Python, and secret detection with strict redaction.
+  - Optional credential-isolated `SemgrepAdapter` (`src/adapters/scanner/semgrep.adapter.ts`) and `HybridStaticAnalyzer` (`src/adapters/scanner/hybrid-static-analyzer.ts`) with Semgrep JSON fixtures and true/false-positive unit tests.
