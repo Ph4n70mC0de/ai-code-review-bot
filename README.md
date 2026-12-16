@@ -2,7 +2,7 @@
 
 Serverless GitHub App that automatically reviews pull requests, suggests actionable improvements, detects security vulnerabilities, and provides contextual learning resources. Designed to process **500+ pull requests per week** across open-source communities using an event-driven, queue-backed AWS architecture.
 
-> **Status:** Milestone G (AI Review Engine, Versioned Prompt, and Evaluation Suite)
+> **Status:** Milestone H (Finding Validation, Deduplication, Curated Learning Resources & Publication Policy)
 
 ## Confirmed MVP Architecture Decisions
 
@@ -81,4 +81,5 @@ Available scripts:
 - **Milestone E — GitHub context adapter and diff mapping:** Complete (unified diff patch parser, file exclusion & secret-path policy, security-priority scoring, tenant-isolated installation token caching, GitHub rate-limit/error mapping, `OctokitGitHubClient` + contract tests, and bounded `PrContextService`).
 - **Milestone F — Deterministic static analyzer foundation:** Complete (canonical `CandidateFinding` schema, 9 versioned native TypeScript/JS + Python + secret-redaction rules in `BuiltInStaticAnalyzer`, isolated optional `SemgrepAdapter`, `HybridStaticAnalyzer` overlap deduplication, and true/false-positive rule fixtures).
 - **Milestone G — OpenAI review engine and prompt evaluation:** Complete (versioned trust-boundary prompt `1.0.0`, `<untrusted_pr_data>` escaping & secret redaction prompt builder, strict AI Zod + OpenAI Structured Outputs JSON schemas, `SecretsManagerOpenAiApiKeyProvider`, OpenAI Responses API adapter with `store: false`, `tools: []`, 1-shot schema repair & cost tracking, `AiReviewService` with partial fallback, prompt-injection security tests, and deterministic TS/Python PR evaluation suite).
-- **Milestones H–J — Finding validation & learning resources, Check Run & PR review publication, security hardening, and capacity validation:** Planned sequentially per [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
+- **Milestone H — Finding validator, deduplication, learning resources, and publication policy:** Complete (allowlist-verified `LearningResourceCatalogue` with 14 curated TS/JS/Python security & quality guides, HTML/Markdown output sanitizer, `validateCandidateFindings` with path/line/evidence verification, cross-source static+AI `deduplicateValidatedFindings`, `selectFindingsForPublication` with Section 9.3 confidence thresholds/caps, `FindingValidationService`, and security tests).
+- **Milestones I–J — Check Run & PR review publication, security hardening, and capacity validation:** Planned sequentially per [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
