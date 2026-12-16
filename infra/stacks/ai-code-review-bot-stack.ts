@@ -61,6 +61,7 @@ export class AiCodeReviewBotStack extends cdk.Stack {
   public readonly reviewDlq: sqs.Queue;
   public readonly outboxStreamDlq: sqs.Queue;
   public readonly artifactsBucket: s3.Bucket | undefined;
+  public readonly operationalDashboard: cloudwatch.Dashboard;
 
   constructor(scope: Construct, id: string, props: AiCodeReviewBotStackProps) {
     super(scope, id, props);
@@ -119,6 +120,13 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       indexName: 'GSI1',
       partitionKey: { name: 'gsi1pk', type: dynamodb.AttributeType.STRING },
       sortKey: { name: 'gsi1sk', type: dynamodb.AttributeType.STRING },
+      projectionType: dynamodb.ProjectionType.ALL,
+    });
+
+    this.reviewJobsTable.addGlobalSecondaryIndex({
+      indexName: 'GSI2',
+      partitionKey: { name: 'gsi2pk', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'gsi2sk', type: dynamodb.AttributeType.STRING },
       projectionType: dynamodb.ProjectionType.ALL,
     });
 
@@ -184,6 +192,10 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       removalPolicy,
     });
     const reviewWorkerLogGroup = new logs.LogGroup(this, 'ReviewWorkerLogGroup', {
+      retention: logRetention,
+      removalPolicy,
+    });
+    const uninstallCleanupLogGroup = new logs.LogGroup(this, 'UninstallCleanupLogGroup', {
       retention: logRetention,
       removalPolicy,
     });
@@ -448,6 +460,84 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       }),
     );
 
+    // 5. Uninstall Cleanup Lambda + isolated IAM role (stream + GSI2 Query + Delete/Update/Put ONLY; NO Scan, NO secrets, NO S3)
+    const uninstallCleanupRole = createLambdaRole(
+      this,
+      'UninstallCleanupLambdaRole',
+      'Least-privilege role for DynamoDB Stream installation deletion cleanup Lambda',
+      uninstallCleanupLogGroup,
+    );
+    this.reviewJobsTable.grantStreamRead(uninstallCleanupRole);
+    uninstallCleanupRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ['dynamodb:Query'],
+        resources: [`${this.reviewJobsTable.tableArn}/index/GSI2`],
+      }),
+    );
+    uninstallCleanupRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: [
+          'dynamodb:GetItem',
+          'dynamodb:PutItem',
+          'dynamodb:UpdateItem',
+          'dynamodb:DeleteItem',
+        ],
+        resources: [this.reviewJobsTable.tableArn],
+      }),
+    );
+    uninstallCleanupRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ['sqs:SendMessage'],
+        resources: [this.outboxStreamDlq.queueArn],
+      }),
+    );
+    uninstallCleanupRole.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ['kms:Decrypt', 'kms:Encrypt', 'kms:GenerateDataKey*'],
+        resources: [encryptionKey.keyArn],
+      }),
+    );
+
+    const uninstallCleanupFunction = new lambda.Function(this, 'UninstallCleanupFunction', {
+      runtime: lambda.Runtime.NODEJS_22_X,
+      handler: 'handlers/uninstall-cleanup.handler.handler',
+      code,
+      role: uninstallCleanupRole,
+      logGroup: uninstallCleanupLogGroup,
+      timeout: cdk.Duration.seconds(60),
+      memorySize: 256,
+      environment: {
+        APP_ENV: config.envName,
+        LOG_LEVEL: 'info',
+        TABLE_NAME: this.reviewJobsTable.tableName,
+      },
+    });
+
+    uninstallCleanupFunction.addEventSource(
+      new DynamoEventSource(this.reviewJobsTable as dynamodb.ITable, {
+        startingPosition: lambda.StartingPosition.TRIM_HORIZON,
+        batchSize: 5,
+        reportBatchItemFailures: true,
+        bisectBatchOnError: true,
+        retryAttempts: 3,
+        onFailure: new SqsDlq(this.outboxStreamDlq),
+        filters: [
+          lambda.FilterCriteria.filter({
+            dynamodb: {
+              NewImage: {
+                entityType: {
+                  S: lambda.FilterRule.isEqual('INSTALLATION') as unknown,
+                },
+                status: {
+                  S: lambda.FilterRule.isEqual('deleted') as unknown,
+                },
+              },
+            },
+          }),
+        ],
+      }),
+    );
+
     // Public API Gateway HTTP API exposing only POST /webhooks/github and GET /health
     this.webhookApi = new apigwv2.HttpApi(this, 'WebhookHttpApi', {
       createDefaultStage: false,
@@ -541,6 +631,159 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       alarmDescription: 'Review worker Lambda throttled',
     });
 
+    // CloudWatch Operational Dashboard (Section 18.2)
+    this.operationalDashboard = new cloudwatch.Dashboard(this, 'OperationalDashboard', {
+      dashboardName: `AiCodeReviewBot-${config.envName}-Operations`,
+    });
+
+    this.operationalDashboard.addWidgets(
+      new cloudwatch.GraphWidget({
+        title: 'SQS Review Queue Depth & Backlog Age',
+        width: 12,
+        left: [
+          this.reviewQueue.metricApproximateNumberOfMessagesVisible({
+            label: 'Visible Messages',
+            period: cdk.Duration.minutes(1),
+          }),
+          this.reviewQueue.metricApproximateNumberOfMessagesNotVisible({
+            label: 'In-Flight Messages',
+            period: cdk.Duration.minutes(1),
+          }),
+        ],
+        right: [
+          this.reviewQueue.metricApproximateAgeOfOldestMessage({
+            label: 'Oldest Message Age (s)',
+            period: cdk.Duration.minutes(1),
+          }),
+        ],
+      }),
+      new cloudwatch.GraphWidget({
+        title: 'Dead-Letter Queue Accumulation',
+        width: 12,
+        left: [
+          this.reviewDlq.metricApproximateNumberOfMessagesVisible({
+            label: 'Review DLQ Messages',
+            period: cdk.Duration.minutes(1),
+          }),
+          this.outboxStreamDlq.metricApproximateNumberOfMessagesVisible({
+            label: 'Outbox Stream DLQ Messages',
+            period: cdk.Duration.minutes(1),
+          }),
+        ],
+      }),
+      new cloudwatch.GraphWidget({
+        title: 'Lambda Errors & Throttles',
+        width: 12,
+        left: [
+          webhookFunction.metricErrors({
+            label: 'Webhook Errors',
+            period: cdk.Duration.minutes(5),
+          }),
+          outboxDispatcherFunction.metricErrors({
+            label: 'Outbox Dispatcher Errors',
+            period: cdk.Duration.minutes(5),
+          }),
+          outboxReconcilerFunction.metricErrors({
+            label: 'Outbox Reconciler Errors',
+            period: cdk.Duration.minutes(5),
+          }),
+          reviewWorkerFunction.metricErrors({
+            label: 'Review Worker Errors',
+            period: cdk.Duration.minutes(5),
+          }),
+          uninstallCleanupFunction.metricErrors({
+            label: 'Uninstall Cleanup Errors',
+            period: cdk.Duration.minutes(5),
+          }),
+        ],
+        right: [
+          webhookFunction.metricThrottles({
+            label: 'Webhook Throttles',
+            period: cdk.Duration.minutes(5),
+          }),
+          reviewWorkerFunction.metricThrottles({
+            label: 'Review Worker Throttles',
+            period: cdk.Duration.minutes(5),
+          }),
+        ],
+      }),
+      new cloudwatch.GraphWidget({
+        title: 'Processing Latency (Duration p50 / p95)',
+        width: 12,
+        left: [
+          reviewWorkerFunction.metricDuration({
+            label: 'Review Worker p50',
+            statistic: 'p50',
+            period: cdk.Duration.minutes(5),
+          }),
+          reviewWorkerFunction.metricDuration({
+            label: 'Review Worker p95',
+            statistic: 'p95',
+            period: cdk.Duration.minutes(5),
+          }),
+        ],
+        right: [
+          webhookFunction.metricDuration({
+            label: 'Webhook p50',
+            statistic: 'p50',
+            period: cdk.Duration.minutes(5),
+          }),
+          webhookFunction.metricDuration({
+            label: 'Webhook p95',
+            statistic: 'p95',
+            period: cdk.Duration.minutes(5),
+          }),
+        ],
+      }),
+      new cloudwatch.GraphWidget({
+        title: 'API Gateway Ingress Traffic & Errors',
+        width: 12,
+        left: [
+          this.webhookApi.metricCount({
+            label: 'Webhook Requests',
+            period: cdk.Duration.minutes(5),
+          }),
+          this.webhookApi.metricClientError({
+            label: '4xx Responses',
+            period: cdk.Duration.minutes(5),
+          }),
+          this.webhookApi.metricServerError({
+            label: '5xx Responses',
+            period: cdk.Duration.minutes(5),
+          }),
+        ],
+        right: [
+          this.webhookApi.metricLatency({
+            label: 'API Latency p95',
+            statistic: 'p95',
+            period: cdk.Duration.minutes(5),
+          }),
+        ],
+      }),
+      new cloudwatch.GraphWidget({
+        title: 'Lambda Invocations',
+        width: 12,
+        left: [
+          webhookFunction.metricInvocations({
+            label: 'Webhook Invocations',
+            period: cdk.Duration.minutes(5),
+          }),
+          outboxDispatcherFunction.metricInvocations({
+            label: 'Outbox Dispatcher Invocations',
+            period: cdk.Duration.minutes(5),
+          }),
+          reviewWorkerFunction.metricInvocations({
+            label: 'Review Worker Invocations',
+            period: cdk.Duration.minutes(5),
+          }),
+          uninstallCleanupFunction.metricInvocations({
+            label: 'Uninstall Cleanup Invocations',
+            period: cdk.Duration.minutes(5),
+          }),
+        ],
+      }),
+    );
+
     // Stack outputs
     new cdk.CfnOutput(this, 'WebhookApiUrl', {
       value: this.webhookApi.apiEndpoint,
@@ -557,6 +800,10 @@ export class AiCodeReviewBotStack extends cdk.Stack {
     });
     new cdk.CfnOutput(this, 'OutboxStreamDlqUrl', {
       value: this.outboxStreamDlq.queueUrl,
+    });
+    new cdk.CfnOutput(this, 'OperationalDashboardName', {
+      value: this.operationalDashboard.dashboardName,
+      description: 'CloudWatch operational dashboard name for queues, DLQs, and Lambda health',
     });
   }
 }

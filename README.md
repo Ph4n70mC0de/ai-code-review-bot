@@ -70,6 +70,8 @@ Available scripts:
 - `npm test` / `npm run test:unit` / `npm run test:integration` / `npm run test:e2e` / `npm run test:eval` / `npm run test:load` / `npm run test:infra` / `npm run test:coverage` — Run Vitest test suites (set `E2E_LIVE=true` and `E2E_BASE_URL` for live deployed endpoint checks in `test:e2e`).
 - `npm run release:check` — Run release-readiness security, parity, and configuration checks.
 - `npm run smoke:endpoint -- --url <https://...>` — Run post-deploy health, signature rejection, and optional signed ping verification (`SMOKE_WEBHOOK_SECRET`).
+- `npm run ops:replay-dlq` — Inspect, dry-run, or conditionally replay eligible messages from the Review DLQ (`scripts/replay-dlq.ts`).
+- `npm run ops:cleanup-installation` — Audit or execute confirmed data deletion/TTL enforcement for uninstalled GitHub Apps (`scripts/cleanup-installation.ts`).
 - `npm run build` — Compile `src/` into `dist/`.
 - `npm run cdk:synth` — Build and synthesize the AWS CDK stack template.
 - `npm run check` — Run formatting, lint, typecheck, tests, build, and CDK synthesis in sequence.

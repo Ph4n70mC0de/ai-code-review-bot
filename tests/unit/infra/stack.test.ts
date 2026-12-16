@@ -1,7 +1,7 @@
 import { App } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { getEnvironmentConfig } from '../../../infra/config/environment.js';
 import { AiCodeReviewBotStack } from '../../../infra/stacks/ai-code-review-bot-stack.js';
 
@@ -32,7 +32,14 @@ interface CloudFormationFunctionResource {
   };
 }
 
+const templateCache = new Map<boolean, Template>();
+
 function synthesizeStack(enableArtifactsBucket = true): Template {
+  const cached = templateCache.get(enableArtifactsBucket);
+  if (cached) {
+    return cached;
+  }
+
   const app = new App();
   const baseConfig = getEnvironmentConfig('development');
   const stack = new AiCodeReviewBotStack(app, 'TestAiCodeReviewBotStack', {
@@ -43,8 +50,15 @@ function synthesizeStack(enableArtifactsBucket = true): Template {
     lambdaCode: lambda.Code.fromInline('exports.handler = async () => ({ statusCode: 200 });'),
   });
 
-  return Template.fromStack(stack);
+  const template = Template.fromStack(stack);
+  templateCache.set(enableArtifactsBucket, template);
+  return template;
 }
+
+beforeAll(() => {
+  synthesizeStack(true);
+  synthesizeStack(false);
+}, 20_000);
 
 function getLogicalIdBySubstring(resources: Record<string, unknown>, substring: string): string {
   const match = Object.keys(resources).find((id) => id.includes(substring));
@@ -125,6 +139,13 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
             { AttributeName: 'gsi1sk', KeyType: 'RANGE' },
           ],
         }),
+        Match.objectLike({
+          IndexName: 'GSI2',
+          KeySchema: [
+            { AttributeName: 'gsi2pk', KeyType: 'HASH' },
+            { AttributeName: 'gsi2sk', KeyType: 'RANGE' },
+          ],
+        }),
       ]),
     });
   });
@@ -203,10 +224,10 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
     });
   });
 
-  it('provisions 4 Node.js 22 Lambdas, stream ESM with DLQ, EventBridge reconciler, and SQS ESM', () => {
+  it('provisions 5 Node.js 22 Lambdas, stream ESMs with DLQ filters, EventBridge reconciler, and SQS ESM', () => {
     const template = synthesizeStack();
 
-    template.resourceCountIs('AWS::Lambda::Function', 4);
+    template.resourceCountIs('AWS::Lambda::Function', 5);
     const functions = template.findResources('AWS::Lambda::Function') as Record<
       string,
       CloudFormationFunctionResource
@@ -232,6 +253,23 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
         Filters: Match.arrayWith([
           Match.objectLike({
             Pattern: Match.stringLikeRegexp('OUTBOX'),
+          }),
+        ]),
+      },
+    });
+
+    template.hasResourceProperties('AWS::Lambda::EventSourceMapping', {
+      FunctionResponseTypes: ['ReportBatchItemFailures'],
+      BisectBatchOnFunctionError: true,
+      DestinationConfig: {
+        OnFailure: {
+          Destination: Match.anyValue(),
+        },
+      },
+      FilterCriteria: {
+        Filters: Match.arrayWith([
+          Match.objectLike({
+            Pattern: Match.stringLikeRegexp('INSTALLATION'),
           }),
         ]),
       },
@@ -274,8 +312,9 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
     const dispatcherRole = roleFor('OutboxDispatcherFunction');
     const reconcilerRole = roleFor('OutboxReconcilerFunction');
     const workerRole = roleFor('ReviewWorkerFunction');
+    const cleanupRole = roleFor('UninstallCleanupFunction');
 
-    expect(roleIds.size).toBe(4);
+    expect(roleIds.size).toBe(5);
 
     // 1. Webhook role: webhook secret + GSI1 Query ONLY, no SQS, no S3, no app private key or OpenAI key
     const webhookStatements = getStatementsForRole(template, webhookRole);
@@ -316,12 +355,24 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
     expect(workerSerialized).toContain('s3:GetObject');
     expect(workerSerialized).not.toContain('dynamodb:Scan');
 
+    // 5. Uninstall cleanup role: stream + GSI2 Query + Delete/Update/Put ONLY, NO Scan, NO Secrets Manager, NO S3
+    const cleanupStatements = getStatementsForRole(template, cleanupRole);
+    const cleanupSerialized = JSON.stringify(cleanupStatements);
+    expect(cleanupSerialized).toContain('dynamodb:Query');
+    expect(cleanupSerialized).toContain('GSI2');
+    expect(cleanupSerialized).toContain('dynamodb:DeleteItem');
+    expect(cleanupSerialized).toContain('dynamodb:GetRecords');
+    expect(cleanupSerialized).not.toContain('dynamodb:Scan');
+    expect(cleanupSerialized).not.toContain('secretsmanager:');
+    expect(cleanupSerialized).not.toContain('s3:');
+
     // Verify no wildcard resource is granted for Secrets Manager or S3 on any role
     for (const stmt of [
       ...webhookStatements,
       ...dispatcherStatements,
       ...reconcilerStatements,
       ...workerStatements,
+      ...cleanupStatements,
     ]) {
       const actions = statementActions(stmt);
       if (actions.some((a) => a.startsWith('secretsmanager:') || a.startsWith('s3:'))) {
@@ -335,5 +386,21 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
 
     const alarms = template.findResources('AWS::CloudWatch::Alarm');
     expect(Object.keys(alarms).length).toBeGreaterThanOrEqual(7);
+  });
+
+  it('provisions a CloudWatch operational dashboard covering queue depth, latency, errors, and DLQs', () => {
+    const template = synthesizeStack();
+
+    template.resourceCountIs('AWS::CloudWatch::Dashboard', 1);
+    const dashboards = template.findResources('AWS::CloudWatch::Dashboard');
+    const serialized = JSON.stringify(dashboards);
+
+    expect(serialized).toContain('ApproximateNumberOfMessagesVisible');
+    expect(serialized).toContain('ApproximateAgeOfOldestMessage');
+    expect(serialized).toContain('Errors');
+    expect(serialized).toContain('Throttles');
+    expect(serialized).toContain('Duration');
+    expect(serialized).toContain('p95');
+    template.hasOutput('OperationalDashboardName', Match.anyValue());
   });
 });

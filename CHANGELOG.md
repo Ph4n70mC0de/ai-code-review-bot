@@ -66,3 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added deterministic full-stack Section 16.4 E2E suite plus gated `E2E_LIVE=true` deployed endpoint check (`tests/e2e/e2e-harness.ts`, `tests/e2e/workflow.e2e.test.ts`, `npm run test:e2e`).
   - Added GitHub OIDC staging and manual-approval production CD workflow (`.github/workflows/deploy.yml`).
   - Added AWS/CDK setup, GitHub App provisioning, OIDC trust policy, rollout, and rollback documentation in `docs/DEPLOYMENT_GUIDE.md`.
+- P1 operator DLQ replay, automated uninstall cleanup, and CloudWatch operational dashboard:
+  - Added idempotent DLQ inspection, dry-run, and confirmed replay tooling (`src/application/operations/dlq-replay.service.ts`, `src/adapters/queue/sqs-dlq.adapter.ts`, `scripts/replay-dlq.ts`, `npm run ops:replay-dlq`) plus conditional `resetForOperatorReplay` on `DynamoDbReviewJobRepository`.
+  - Added automated uninstall data cleanup & retention TTL workflow (`src/application/installation/uninstall-cleanup.service.ts`, `src/adapters/persistence/dynamodb-installation-cleanup.repository.ts`, `src/handlers/uninstall-cleanup.handler.ts`, `scripts/cleanup-installation.ts`, `npm run ops:cleanup-installation`) using DynamoDB `GSI2` zero-scan queries and immutable `INSTALLATION_CLEANUP_AUDIT` logs.
+  - Updated `AiCodeReviewBotStack` (`infra/stacks/ai-code-review-bot-stack.ts`) with `GSI2`, isolated `UninstallCleanupFunction` (`UninstallCleanupLambdaRole`), and `OperationalDashboard` (`OperationalDashboardName` output).
+  - Updated `docs/OPERATIONS_RUNBOOK.md` Procedures #5 and #8 plus dashboard documentation, with comprehensive unit, integration, and CDK assertion tests.

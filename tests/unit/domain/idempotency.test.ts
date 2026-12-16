@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildDeliveryKey,
+  buildInstallationCleanupAuditKey,
+  buildInstallationItemsGsiKey,
   buildInstallationKey,
   buildOutboxKey,
   buildPublicationKey,
   buildPullRequestJobsGsiKey,
   buildRepositoryInstallationKey,
   buildReviewIdentity,
+  extractInstallationIdFromReviewId,
 } from '../../../src/domain/review/idempotency.js';
 
 describe('domain idempotency keys', () => {
@@ -28,6 +31,11 @@ describe('domain idempotency keys', () => {
     expect(buildInstallationKey(101)).toBe('installation#101');
     expect(buildRepositoryInstallationKey(101, 202)).toBe('repo#101#202');
     expect(buildPullRequestJobsGsiKey(101, 202, 17)).toBe('PR#101#202#17');
+    expect(buildInstallationItemsGsiKey(101)).toBe('install-items#101');
+    expect(buildInstallationCleanupAuditKey(101, 'clean-1')).toBe('cleanup#101#clean-1');
+    expect(extractInstallationIdFromReviewId(reviewId)).toBe(101);
+    expect(extractInstallationIdFromReviewId('malformed-key')).toBeNull();
+    expect(extractInstallationIdFromReviewId('review#0#202#17#abc#1.0.0')).toBeNull();
   });
 
   it('rejects invalid or empty key segments', () => {

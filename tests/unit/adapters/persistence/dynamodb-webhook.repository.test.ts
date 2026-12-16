@@ -55,10 +55,14 @@ describe('DynamoDbWebhookRepository', () => {
     expect(jobPut?.ConditionExpression).toBe('attribute_not_exists(pk)');
     expect(jobPut?.Item?.['status']).toBe('QUEUED');
     expect(jobPut?.Item?.['gsi1pk']).toBe('PR#10#20#3');
+    expect(jobPut?.Item?.['gsi2pk']).toBe('install-items#10');
+    expect(jobPut?.Item?.['gsi2sk']).toBe('JOB#review#10#20#3#sha#1.0.0');
 
     expect(outboxPut?.ConditionExpression).toBe('attribute_not_exists(pk)');
     expect(outboxPut?.Item?.['entityType']).toBe('OUTBOX');
     expect(outboxPut?.Item?.['gsi1pk']).toBe('OUTBOX#PENDING');
+    expect(outboxPut?.Item?.['gsi2pk']).toBe('install-items#10');
+    expect(outboxPut?.Item?.['gsi2sk']).toBe('OUTBOX#outbox#review#10#20#3#sha#1.0.0');
   });
 
   it('returns duplicate when TransactWriteCommand fails with ConditionalCheckFailed', async () => {

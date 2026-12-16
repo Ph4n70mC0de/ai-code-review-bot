@@ -93,3 +93,42 @@ export function assertValidJobTransition(from: ReviewJobState, to: ReviewJobStat
     throw new Error(`Illegal ReviewJob state transition: ${from} -> ${to}`);
   }
 }
+
+/**
+ * Job states eligible for explicit operator-initiated DLQ replay back to `QUEUED`.
+ */
+export const OPERATOR_REPLAYABLE_STATES: ReadonlySet<ReviewJobState> = new Set<ReviewJobState>([
+  'QUEUED',
+  'FAILED_RETRYABLE',
+  'FAILED_PERMANENT',
+  'PARTIAL',
+]);
+
+/**
+ * Returns true if an operator replay is permitted from the given job state.
+ */
+export function canOperatorReplayState(state: ReviewJobState): boolean {
+  return OPERATOR_REPLAYABLE_STATES.has(state);
+}
+
+/**
+ * Non-terminal states that should be cancelled when a GitHub App installation is deleted.
+ */
+export const NON_TERMINAL_CANCELLABLE_STATES: ReadonlySet<ReviewJobState> = new Set<ReviewJobState>(
+  [
+    'RECEIVED',
+    'QUEUED',
+    'FETCHING_CONTEXT',
+    'ANALYZING',
+    'VALIDATING',
+    'PUBLISHING',
+    'FAILED_RETRYABLE',
+  ],
+);
+
+/**
+ * Returns true if a job in `state` is non-terminal and should be cancelled on App uninstallation.
+ */
+export function isCancellableOnUninstall(state: ReviewJobState): boolean {
+  return NON_TERMINAL_CANCELLABLE_STATES.has(state);
+}

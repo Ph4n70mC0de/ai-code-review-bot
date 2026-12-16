@@ -18,6 +18,7 @@ import type {
 import type { InstallationRecord, InstallationStatus } from '../../domain/installation/types.js';
 import {
   buildDeliveryKey,
+  buildInstallationItemsGsiKey,
   buildInstallationKey,
   buildPullRequestJobsGsiKey,
   buildRepositoryInstallationKey,
@@ -99,6 +100,7 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
   }
 
   async updateInstallationRepositories(input: UpdateInstallationRepositoriesInput): Promise<void> {
+    const gsi2pk = buildInstallationItemsGsiKey(input.installationId);
     for (const repo of input.added) {
       const pk = buildRepositoryInstallationKey(input.installationId, repo.repositoryId);
       await this.docClient.send(
@@ -113,6 +115,8 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
             fullName: repo.fullName,
             enabled: true,
             updatedAt: input.updatedAt,
+            gsi2pk,
+            gsi2sk: `REPO#${String(repo.repositoryId)}`,
           },
         }),
       );
@@ -132,6 +136,8 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
             fullName: repo.fullName,
             enabled: false,
             updatedAt: input.updatedAt,
+            gsi2pk,
+            gsi2sk: `REPO#${String(repo.repositoryId)}`,
           },
         }),
       );
@@ -175,6 +181,7 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
       input.repositoryId,
       input.pullNumber,
     );
+    const installationGsiKey = buildInstallationItemsGsiKey(input.installationId);
 
     const queuePayload = {
       reviewId: input.reviewId,
@@ -235,6 +242,8 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
                   updatedAt: input.receivedAt,
                   gsi1pk: prGsiKey,
                   gsi1sk: `${input.receivedAt}#${input.reviewId}`,
+                  gsi2pk: installationGsiKey,
+                  gsi2sk: `JOB#${input.reviewId}`,
                 },
                 ConditionExpression: 'attribute_not_exists(pk)',
               },
@@ -264,6 +273,8 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
                   payload: queuePayload,
                   gsi1pk: 'OUTBOX#PENDING',
                   gsi1sk: `${input.receivedAt}#${input.outboxId}`,
+                  gsi2pk: installationGsiKey,
+                  gsi2sk: `OUTBOX#${input.outboxId}`,
                 },
                 ConditionExpression: 'attribute_not_exists(pk)',
               },

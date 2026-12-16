@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   ALLOWED_JOB_TRANSITIONS,
+  NON_TERMINAL_CANCELLABLE_STATES,
+  OPERATOR_REPLAYABLE_STATES,
   TERMINAL_JOB_STATES,
   assertValidJobTransition,
+  canOperatorReplayState,
   canTransitionJobState,
+  isCancellableOnUninstall,
   isTerminalJobState,
 } from '../../../src/domain/review/state-machine.js';
 import type { ReviewJobState } from '../../../src/domain/review/types.js';
@@ -82,5 +86,50 @@ describe('ReviewJob state machine', () => {
         assertValidJobTransition(from, to);
       }).toThrow(/illegal.*transition/i);
     }
+  });
+
+  it('classifies operator-replayable and uninstall-cancellable states strictly', () => {
+    const replayable: ReviewJobState[] = [
+      'QUEUED',
+      'FAILED_RETRYABLE',
+      'FAILED_PERMANENT',
+      'PARTIAL',
+    ];
+    for (const state of replayable) {
+      expect(OPERATOR_REPLAYABLE_STATES.has(state)).toBe(true);
+      expect(canOperatorReplayState(state)).toBe(true);
+    }
+
+    const nonReplayable: ReviewJobState[] = [
+      'COMPLETED',
+      'COMPLETED_NO_FINDINGS',
+      'CANCELLED',
+      'SUPERSEDED',
+      'SKIPPED',
+      'IGNORED',
+      'DUPLICATE',
+      'FETCHING_CONTEXT',
+      'ANALYZING',
+    ];
+    for (const state of nonReplayable) {
+      expect(canOperatorReplayState(state)).toBe(false);
+    }
+
+    const cancellable: ReviewJobState[] = [
+      'RECEIVED',
+      'QUEUED',
+      'FETCHING_CONTEXT',
+      'ANALYZING',
+      'VALIDATING',
+      'PUBLISHING',
+      'FAILED_RETRYABLE',
+    ];
+    for (const state of cancellable) {
+      expect(NON_TERMINAL_CANCELLABLE_STATES.has(state)).toBe(true);
+      expect(isCancellableOnUninstall(state)).toBe(true);
+    }
+    expect(isCancellableOnUninstall('COMPLETED')).toBe(false);
+    expect(isCancellableOnUninstall('CANCELLED')).toBe(false);
+    expect(isCancellableOnUninstall('FAILED_PERMANENT')).toBe(false);
   });
 });

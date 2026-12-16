@@ -89,3 +89,39 @@ export function buildPullRequestJobsGsiKey(
     assertPositiveInteger(repositoryId, 'repositoryId'),
   )}#${String(assertPositiveInteger(pullNumber, 'pullNumber'))}`;
 }
+
+/**
+ * GSI2 partition key scoping repository-installations, jobs, outbox items, and publications
+ * by `installationId` so uninstall cleanup never requires a DynamoDB table scan.
+ */
+export function buildInstallationItemsGsiKey(installationId: number): string {
+  return `install-items#${String(assertPositiveInteger(installationId, 'installationId'))}`;
+}
+
+/**
+ * Immutable operator/stream cleanup audit key: `cleanup#{installation_id}#{cleanup_id}`.
+ */
+export function buildInstallationCleanupAuditKey(
+  installationId: number,
+  cleanupId: string,
+): string {
+  return `cleanup#${String(assertPositiveInteger(installationId, 'installationId'))}#${assertNonEmptyString(
+    cleanupId,
+    'cleanupId',
+  )}`;
+}
+
+/**
+ * Extracts `installationId` from a canonical `review#{installationId}#...` key, or null.
+ */
+export function extractInstallationIdFromReviewId(reviewId: string): number | null {
+  if (!reviewId.startsWith('review#')) {
+    return null;
+  }
+  const secondSegment = reviewId.split('#')[1];
+  if (secondSegment === undefined || !/^[1-9][0-9]*$/.test(secondSegment)) {
+    return null;
+  }
+  const parsed = Number(secondSegment);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}

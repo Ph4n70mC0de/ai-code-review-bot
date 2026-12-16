@@ -186,4 +186,77 @@ describe('DynamoDbReviewJobRepository', () => {
 
     expect(send.mock.calls[0]?.[0]).toBeInstanceOf(UpdateCommand);
   });
+
+  it('attaches gsi2pk/gsi2sk on recordPublicationIfAbsent when reviewId encodes installationId', async () => {
+    const send = vi.fn().mockResolvedValueOnce({});
+    const repo = new DynamoDbReviewJobRepository({
+      docClient: { send },
+      tableName: 'TestReviewJobsTable',
+    });
+
+    await repo.recordPublicationIfAbsent({
+      reviewId: 'review#101#202#17#sha#1.0.0',
+      publicationVersion: 'v1',
+      headSha: 'sha',
+      outcome: 'COMPLETED',
+      publishedAt: '2026-12-16T00:02:00.000Z',
+    });
+
+    const putCmd = send.mock.calls[0]?.[0] as PutCommand;
+    expect(putCmd.input.Item?.['gsi2pk']).toBe('install-items#101');
+    expect(putCmd.input.Item?.['gsi2sk']).toBe(
+      'PUBLICATION#publication#review#101#202#17#sha#1.0.0#v1',
+    );
+  });
+
+  it('resets job to QUEUED conditionally on resetForOperatorReplay and reports conflicts', async () => {
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce({
+        Attributes: {
+          reviewId: 'review#101#202#17#sha#1.0.0',
+          deliveryId: 'del-1',
+          correlationId: 'corr-1',
+          installationId: 101,
+          repositoryId: 202,
+          repositoryFullName: 'acme/widget',
+          pullNumber: 17,
+          headSha: 'sha',
+          baseSha: 'base',
+          reviewProfileVersion: '1.0.0',
+          status: 'QUEUED',
+          attemptCount: 3,
+          createdAt: '2026-12-16T00:00:00.000Z',
+          updatedAt: '2026-12-16T02:00:00.000Z',
+        },
+      })
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Conditional check failed'), {
+          name: 'ConditionalCheckFailedException',
+        }),
+      );
+
+    const repo = new DynamoDbReviewJobRepository({
+      docClient: { send },
+      tableName: 'TestReviewJobsTable',
+    });
+
+    const applied = await repo.resetForOperatorReplay({
+      reviewId: 'review#101#202#17#sha#1.0.0',
+      replayedBy: 'oncall-1',
+      reason: 'outage recovery',
+      replayedAt: '2026-12-16T02:00:00.000Z',
+    });
+    expect(applied.applied).toBe(true);
+    const updateCmd = send.mock.calls[0]?.[0] as UpdateCommand;
+    expect(updateCmd.input.ConditionExpression).toContain('#status IN');
+
+    const conflict = await repo.resetForOperatorReplay({
+      reviewId: 'review#101#202#17#sha#1.0.0',
+      replayedBy: 'oncall-1',
+      reason: 'outage recovery',
+      replayedAt: '2026-12-16T02:00:00.000Z',
+    });
+    expect(conflict).toEqual({ applied: false, reason: 'conflict' });
+  });
 });

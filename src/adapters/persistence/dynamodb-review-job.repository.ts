@@ -1,12 +1,21 @@
 import { GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import type {
+  OperatorReplayRepository,
+  OperatorReplayResetInput,
+} from '../../application/operations/ports.js';
+import type {
   JobTransitionInput,
   RecordReplayMetadataInput,
   ReviewJobRepository,
   TransitionResult,
 } from '../../application/review-orchestrator/ports.js';
 import type { InstallationStatus } from '../../domain/installation/types.js';
-import { buildInstallationKey, buildPublicationKey } from '../../domain/review/idempotency.js';
+import {
+  buildInstallationItemsGsiKey,
+  buildInstallationKey,
+  buildPublicationKey,
+  extractInstallationIdFromReviewId,
+} from '../../domain/review/idempotency.js';
 import { assertValidJobTransition } from '../../domain/review/state-machine.js';
 import type {
   PublicationOutcome,
@@ -74,7 +83,7 @@ function mapJobItem(item: Record<string, unknown>): ReviewJobRecord | null {
  * DynamoDB persistence adapter for ReviewJob state transitions, publication idempotency,
  * and operator replay metadata.
  */
-export class DynamoDbReviewJobRepository implements ReviewJobRepository {
+export class DynamoDbReviewJobRepository implements ReviewJobRepository, OperatorReplayRepository {
   private readonly docClient: DynamoDocumentClientLike;
   private readonly tableName: string;
 
@@ -203,6 +212,7 @@ export class DynamoDbReviewJobRepository implements ReviewJobRepository {
     record: PublicationRecord,
   ): Promise<'recorded' | 'already_published'> {
     const key = buildPublicationKey(record.reviewId, record.publicationVersion);
+    const installationId = extractInstallationIdFromReviewId(record.reviewId);
 
     try {
       await this.docClient.send(
@@ -217,6 +227,12 @@ export class DynamoDbReviewJobRepository implements ReviewJobRepository {
             headSha: record.headSha,
             outcome: record.outcome,
             publishedAt: record.publishedAt,
+            ...(installationId !== null
+              ? {
+                  gsi2pk: buildInstallationItemsGsiKey(installationId),
+                  gsi2sk: `PUBLICATION#${key}`,
+                }
+              : {}),
             ...(record.checkRunId !== undefined ? { checkRunId: record.checkRunId } : {}),
             ...(record.githubReviewId !== undefined
               ? { githubReviewId: record.githubReviewId }
@@ -250,5 +266,47 @@ export class DynamoDbReviewJobRepository implements ReviewJobRepository {
         },
       }),
     );
+  }
+
+  async resetForOperatorReplay(input: OperatorReplayResetInput): Promise<TransitionResult> {
+    try {
+      const result = (await this.docClient.send(
+        new UpdateCommand({
+          TableName: this.tableName,
+          Key: { pk: input.reviewId, sk: 'JOB' },
+          UpdateExpression:
+            'SET #status = :queued, replayMetadata = :replay, updatedAt = :now REMOVE lastErrorCode',
+          ConditionExpression: '#status IN (:s0, :s1, :s2, :s3)',
+          ExpressionAttributeNames: {
+            '#status': 'status',
+          },
+          ExpressionAttributeValues: {
+            ':queued': 'QUEUED',
+            ':s0': 'QUEUED',
+            ':s1': 'FAILED_RETRYABLE',
+            ':s2': 'FAILED_PERMANENT',
+            ':s3': 'PARTIAL',
+            ':replay': {
+              replayedBy: input.replayedBy,
+              reason: input.reason,
+              replayedAt: input.replayedAt,
+            },
+            ':now': input.replayedAt,
+          },
+          ReturnValues: 'ALL_NEW',
+        }),
+      )) as { Attributes?: Record<string, unknown> | undefined };
+
+      const updated = result.Attributes ? mapJobItem(result.Attributes) : null;
+      if (!updated) {
+        return { applied: false, reason: 'conflict' };
+      }
+      return { applied: true, job: updated };
+    } catch (error) {
+      if (isConditionalCheckFailed(error)) {
+        return { applied: false, reason: 'conflict' };
+      }
+      throw error;
+    }
   }
 }

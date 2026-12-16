@@ -54,15 +54,25 @@ This runbook documents production and staging procedures for the AWS serverless 
 
 ## 5. DLQ Inspection and Safe Replay
 
-- **Trigger:** `ReviewDlqDepthAlarm` or `OutboxStreamDlqAlarm` (`>= 1` visible message).
-- **Procedure:**
-  1. Inspect message attributes and bodies (`reviewId`, `correlationId`, `installationId`, `repositoryFullName`, `pullNumber`, `headSha`) from `ReviewDeadLetterQueue` or `OutboxStreamDeadLetterQueue` **without logging repository source or secrets**.
-  2. Look up `correlation_id` in CloudWatch Logs across `WebhookFunction`, `OutboxDispatcherFunction`, and `ReviewWorkerFunction` to identify root cause (`lastErrorCode`).
-  3. **Verify before replaying:** Check DynamoDB `ReviewJobsTable` (`pk = REVIEW#<reviewId>`) and GitHub PR state:
-     - Do **not** replay if installation is `suspended`/`deleted`.
-     - Do **not** replay if `headSha` is no longer the PR's current head SHA.
-     - Do **not** replay if `PUBLICATION#<v1>` already exists for that `reviewId`.
-  4. For valid transient failures after resolving root cause, record operator replay metadata (`replayedBy`, `reason`, `replayedAt`) and transition `FAILED_PERMANENT` -> `QUEUED` via conditional update or move the validated message back to `ReviewQueue` via AWS SQS StartMessageMoveTask scoped cleanly.
+- **Trigger:** `ReviewDlqNotEmptyAlarm` or `OutboxStreamDlqNotEmptyAlarm` (`>= 1` visible message).
+- **Procedure (`scripts/replay-dlq.ts` / `npm run ops:replay-dlq`):**
+  1. **Inspect (read-only, releases visibility immediately):**
+     ```bash
+     REVIEW_DLQ_URL=<ReviewDlqUrl> REVIEW_QUEUE_URL=<ReviewQueueUrl> TABLE_NAME=<ReviewJobsTableName> \
+       npm run ops:replay-dlq -- --mode inspect --max-messages 20
+     ```
+     Identify root cause (`lastErrorCode`) in CloudWatch Logs using `correlation_id` without logging source snippets or secrets.
+  2. **Plan with dry-run:** Re-run with `--mode replay --dry-run` (default) and optional `--installation-id <id>` or `--review-id <reviewId>`. `DlqReplayService` automatically skips:
+     - Inactive installations (`suspended` / `deleted`)
+     - Reviews that already have a `PUBLICATION#v1` ledger record
+     - Duplicate `reviewId` entries within the same batch
+     - Non-replayable / terminal job states (`COMPLETED`, `CANCELLED`, `SUPERSEDED`, `SKIPPED`)
+  3. **Execute controlled live replay after resolving root cause:**
+     ```bash
+     REVIEW_DLQ_URL=<ReviewDlqUrl> REVIEW_QUEUE_URL=<ReviewQueueUrl> TABLE_NAME=<ReviewJobsTableName> \
+       npm run ops:replay-dlq -- --mode replay --max-messages 10 --replayed-by <operator> --reason "<incident-ticket-and-fix>" --confirm
+     ```
+     Pass `--purge-ineligible` only when explicitly discarding verified stale/published/uninstalled DLQ poison records. Live replay conditionally transitions eligible jobs (`FAILED_PERMANENT` / `FAILED_RETRYABLE` / `PARTIAL` / `QUEUED` -> `QUEUED`) with `replayMetadata` before calling `SendMessageCommand` and deleting from DLQ only after enqueue succeeds.
 
 ## 6. Queue Backlog and Concurrency Adjustment
 
@@ -82,10 +92,19 @@ This runbook documents production and staging procedures for the AWS serverless 
 ## 8. Installation Removal and Data Deletion
 
 - **Trigger:** `installation.deleted` webhook delivery or manual repository data deletion request.
-- **Procedure:**
-  1. Confirm `WebhookIngestionService` updated the installation record (`pk = INSTALLATION#<installationId>`) to `deleted`.
-  2. Confirm `ReviewWorkerService` cancels any queued/retried jobs for that `installationId` (`status = CANCELLED`, `lastErrorCode = INSTALLATION_INACTIVE`).
-  3. Review DynamoDB retention (`ttl` on deliveries) and confirm no retained S3 artifacts exist (`ArtifactsBucket` enforces 24-hour expiration). Manually delete any retained audit records exceeding policy per [DATA_RETENTION.md](DATA_RETENTION.md).
+- **Automated Stream Cleanup (`UninstallCleanupFunction`):**
+  1. `WebhookIngestionService` persists `status = deleted` on `pk = installation#<installationId>` (`entityType = INSTALLATION`).
+  2. DynamoDB Streams invokes `UninstallCleanupFunction` (`src/handlers/uninstall-cleanup.handler.ts`) with stream filter (`entityType = INSTALLATION`, `status = deleted`).
+  3. `UninstallCleanupService` queries `GSI2` (`gsi2pk = install-items#<installationId>`, zero table scans), immediately deletes `REPOSITORY_INSTALLATION` and `OUTBOX` records, conditionally cancels active `REVIEW_JOB` items (`status = CANCELLED`, `cancelReason = INSTALLATION_DELETED`), applies a bounded 30-day retention `ttl` across terminal jobs and publications, and writes an immutable `INSTALLATION_CLEANUP_AUDIT` entry (`pk = cleanup#<installationId>#<cleanupId>`).
+- **Manual / Audit CLI (`scripts/cleanup-installation.ts` / `npm run ops:cleanup-installation`):**
+  ```bash
+  # Dry-run audit of all remaining installation records
+  TABLE_NAME=<ReviewJobsTableName> npm run ops:cleanup-installation -- --installation-id <id> --dry-run
+
+  # Confirmed cleanup for non-active installations (e.g., suspended/deleted retention enforcement)
+  TABLE_NAME=<ReviewJobsTableName> npm run ops:cleanup-installation -- --installation-id <id> --retention-days 30 --initiated-by <operator> --reason "<ticket>" --confirm
+  ```
+  Verify zero retained S3 artifacts (`ArtifactsBucket` enforces 24-hour expiration) per [DATA_RETENTION.md](DATA_RETENTION.md).
 
 ## 9. Suspected Prompt-Injection or Data-Exposure Incident
 
@@ -111,3 +130,13 @@ This runbook documents production and staging procedures for the AWS serverless 
      Set `ENABLE_INLINE_PUBLICATION=false` on `ReviewWorkerFunction`. `GitHubReviewPublisher` skips `createPullRequestReview` and publishes a Check Run noting `inline_publication_disabled_by_kill_switch`.
   3. **Tighten cost ceilings cleanly without code changes:**
      Update `MAX_COST_PER_REVIEW_USD` / `MAX_WEEKLY_BUDGET_USD` / `MAX_REVIEWS_PER_INSTALLATION_PER_HOUR` environment variables on `ReviewWorkerFunction`, and sync permanent changes in `infra/` via CDK.
+
+## 11. CloudWatch Operational Dashboard
+
+- Every deployed CDK stack provisions `AiCodeReviewBot-<env>-Operations` (exported as `OperationalDashboardName` in stack outputs).
+- Panels track:
+  - **SQS Review Queue Depth & Backlog Age:** `ApproximateNumberOfMessagesVisible`, `ApproximateNumberOfMessagesNotVisible`, `ApproximateAgeOfOldestMessage`.
+  - **Dead-Letter Queue Accumulation:** `ReviewDeadLetterQueue` and `OutboxStreamDeadLetterQueue` visible counts.
+  - **Lambda Errors & Throttles:** across all 5 functions (`WebhookFunction`, `OutboxDispatcherFunction`, `OutboxReconcilerFunction`, `ReviewWorkerFunction`, `UninstallCleanupFunction`).
+  - **Processing Latency:** p50 and p95 `Duration` for `WebhookFunction` and `ReviewWorkerFunction`.
+  - **API Gateway Ingress Traffic & Errors:** request `Count`, `4xx`, `5xx`, and p95 `Latency`.
