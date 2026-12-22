@@ -44,6 +44,7 @@ export interface PrContextServiceDeps {
   readonly logger: Logger;
   readonly fileFilterPolicy?: FileFilterPolicy | undefined;
   readonly budgetPolicy?: PrContextBudgetPolicy | undefined;
+  readonly includeRawContent?: boolean | undefined;
 }
 
 function parseRepositoryFullName(fullName: string): { owner: string; repo: string } {
@@ -103,12 +104,14 @@ export class PrContextService {
   private readonly logger: Logger;
   private readonly fileFilterPolicy: FileFilterPolicy;
   private readonly budgetPolicy: PrContextBudgetPolicy;
+  private readonly includeRawContent: boolean;
 
   constructor(deps: PrContextServiceDeps) {
     this.githubClient = deps.githubClient;
     this.logger = deps.logger;
     this.fileFilterPolicy = deps.fileFilterPolicy ?? DEFAULT_FILE_FILTER_POLICY;
     this.budgetPolicy = deps.budgetPolicy ?? DEFAULT_PR_CONTEXT_BUDGET;
+    this.includeRawContent = deps.includeRawContent ?? false;
   }
 
   async prepareContext(
@@ -237,14 +240,22 @@ export class PrContextService {
         continue;
       }
 
-      // Enforce token budget even on the first file by shedding surroundingContext then capping patch.
-      if (preparedFiles.length === 0 && fileTokens > activeBudget.maxContextTokens) {
+      // Enforce token budget even on the first file, reserving headroom for system prompt & metadata
+      // and truncating strictly on complete line boundaries.
+      const promptOverheadTokens = 1_500;
+      const maxFirstFileTokens = Math.max(
+        200,
+        activeBudget.maxContextTokens - promptOverheadTokens,
+      );
+      if (preparedFiles.length === 0 && fileTokens > maxFirstFileTokens) {
         surroundingContext = null;
         partialReasons.add('first_file_truncated_to_budget');
         fileTokens = estimateTokens(patch);
-        const maxPatchChars = Math.max(400, activeBudget.maxContextTokens * 4 - 400);
-        if (fileTokens > activeBudget.maxContextTokens && patch.length > maxPatchChars) {
-          patch = patch.slice(0, maxPatchChars);
+        const maxPatchChars = Math.max(400, maxFirstFileTokens * 4);
+        if (fileTokens > maxFirstFileTokens && patch.length > maxPatchChars) {
+          const slice = patch.slice(0, maxPatchChars);
+          const lastNewline = slice.lastIndexOf('\n');
+          patch = lastNewline > 0 ? slice.slice(0, lastNewline) : slice;
           parsedDiff = parseUnifiedDiffPatch(patch);
           fileTokens = estimateTokens(patch);
         }
@@ -263,13 +274,16 @@ export class PrContextService {
         patch,
         parsedDiff,
         surroundingContext,
-        ...(fetched?.content !== undefined ? { rawContent: fetched.content } : {}),
+        ...(this.includeRawContent && fetched?.content !== undefined
+          ? { rawContent: fetched.content }
+          : {}),
         priorityScore,
         estimatedTokens: fileTokens,
       });
     }
 
-    if (changedFiles.length >= 3_000) {
+    const truncationLimit = this.githubClient.maxFilesCapacity ?? 3_000;
+    if (changedFiles.length >= truncationLimit) {
       partialReasons.add('changed_files_list_truncated');
     }
 

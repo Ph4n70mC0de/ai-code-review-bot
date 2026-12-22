@@ -1,4 +1,10 @@
-import { BatchGetCommand, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import {
+  BatchGetCommand,
+  DeleteCommand,
+  GetCommand,
+  PutCommand,
+  UpdateCommand,
+} from '@aws-sdk/lib-dynamodb';
 import type { BudgetTrackerPort } from '../../application/review-orchestrator/ai-review.service.js';
 import type { ReviewUsageMetrics } from '../../application/review-orchestrator/review-provider.port.js';
 import type { FairnessLimiterPort } from '../../application/review-orchestrator/review-worker.service.js';
@@ -27,6 +33,15 @@ export interface ReviewUsageRecorder {
   recordReviewUsage(input: RecordReviewUsageInput): Promise<void>;
 }
 
+export interface UniquePrTracker {
+  recordUniquePrReviewedIfAbsent(input: {
+    readonly installationId: number;
+    readonly repositoryId: number;
+    readonly pullNumber: number;
+    readonly recordedAtMs: number;
+  }): Promise<boolean>;
+}
+
 export interface DynamoDbOperationalStoreOptions {
   readonly docClient: DynamoDocumentClientLike;
   readonly tableName: string;
@@ -43,15 +58,39 @@ function formatUtcDayBucket(epochMs: number): string {
   return new Date(epochMs).toISOString().slice(0, 10); // YYYY-MM-DD
 }
 
+function formatIsoWeekKey(epochMs: number): string {
+  const date = new Date(epochMs);
+  const utcDate = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const dayNum = utcDate.getUTCDay() || 7;
+  utcDate.setUTCDate(utcDate.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(utcDate.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((utcDate.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+  return `${String(utcDate.getUTCFullYear())}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+function isConditionalCheckFailed(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { name?: unknown }).name === 'ConditionalCheckFailedException'
+  );
+}
+
 /**
  * Distributed DynamoDB-backed operational store providing:
  * - Per-repository configuration (FR-016)
  * - Atomic hourly per-installation fairness limiter (Section 19.1)
  * - Rolling 7-day global spend budget tracker shared across all Lambda containers (Section 19.3)
  * - Per-review usage & cost ledger records (Section 11.1, 19.2)
+ * - Weekly unique-PR deduplication counter (Section 19.4)
  */
 export class DynamoDbOperationalStore
-  implements RepositoryConfigProvider, FairnessLimiterPort, BudgetTrackerPort, ReviewUsageRecorder
+  implements
+    RepositoryConfigProvider,
+    FairnessLimiterPort,
+    BudgetTrackerPort,
+    ReviewUsageRecorder,
+    UniquePrTracker
 {
   private readonly docClient: DynamoDocumentClientLike;
   private readonly tableName: string;
@@ -87,6 +126,43 @@ export class DynamoDbOperationalStore
     return parsed.success ? parsed.data : null;
   }
 
+  async putRepositoryConfig(
+    installationId: number,
+    repositoryId: number,
+    config: RepositoryConfig,
+    updatedAt: string = new Date().toISOString(),
+  ): Promise<void> {
+    const validated = RepositoryConfigSchema.parse(config);
+    await this.docClient.send(
+      new PutCommand({
+        TableName: this.tableName,
+        Item: {
+          pk: `repo-config#${String(installationId)}#${String(repositoryId)}`,
+          sk: 'CONFIG',
+          entityType: 'REPOSITORY_CONFIG',
+          installationId,
+          repositoryId,
+          config: validated,
+          updatedAt,
+          gsi2pk: buildInstallationItemsGsiKey(installationId),
+          gsi2sk: `CONFIG#${String(repositoryId)}`,
+        },
+      }),
+    );
+  }
+
+  async deleteRepositoryConfig(installationId: number, repositoryId: number): Promise<void> {
+    await this.docClient.send(
+      new DeleteCommand({
+        TableName: this.tableName,
+        Key: {
+          pk: `repo-config#${String(installationId)}#${String(repositoryId)}`,
+          sk: 'CONFIG',
+        },
+      }),
+    );
+  }
+
   async checkAndRecord(
     installationId: number,
     nowMs: number = Date.now(),
@@ -95,40 +171,47 @@ export class DynamoDbOperationalStore
     const pk = `fairness#${String(installationId)}#${bucket}`;
     const ttl = Math.floor(nowMs / 1000) + ONE_HOUR_SECONDS * 2;
 
-    const result = (await this.docClient.send(
-      new UpdateCommand({
-        TableName: this.tableName,
-        Key: { pk, sk: 'COUNTER' },
-        UpdateExpression:
-          'SET entityType = if_not_exists(entityType, :et), #ttl = if_not_exists(#ttl, :ttl) ADD #count :one',
-        ExpressionAttributeNames: {
-          '#ttl': 'ttl',
-          '#count': 'count',
-        },
-        ExpressionAttributeValues: {
-          ':et': 'FAIRNESS_COUNTER',
-          ':ttl': ttl,
-          ':one': 1,
-        },
-        ReturnValues: 'ALL_NEW',
-      }),
-    )) as { Attributes?: { count?: number } | undefined };
+    try {
+      const result = (await this.docClient.send(
+        new UpdateCommand({
+          TableName: this.tableName,
+          Key: { pk, sk: 'COUNTER' },
+          UpdateExpression:
+            'SET entityType = if_not_exists(entityType, :et), #ttl = if_not_exists(#ttl, :ttl) ADD #count :one',
+          ConditionExpression: 'attribute_not_exists(#count) OR #count < :maxPerHour',
+          ExpressionAttributeNames: {
+            '#ttl': 'ttl',
+            '#count': 'count',
+          },
+          ExpressionAttributeValues: {
+            ':et': 'FAIRNESS_COUNTER',
+            ':ttl': ttl,
+            ':one': 1,
+            ':maxPerHour': this.maxPerHour,
+          },
+          ReturnValues: 'ALL_NEW',
+        }),
+      )) as { Attributes?: { count?: number } | undefined };
 
-    const count = typeof result.Attributes?.count === 'number' ? result.Attributes.count : 1;
-    if (count > this.maxPerHour) {
+      const count = typeof result.Attributes?.count === 'number' ? result.Attributes.count : 1;
+      return {
+        allowed: true,
+        remaining: Math.max(0, this.maxPerHour - count),
+      };
+    } catch (error) {
+      if (!isConditionalCheckFailed(error)) {
+        throw error;
+      }
       const nextHourMs =
         (Math.floor(nowMs / (ONE_HOUR_SECONDS * 1000)) + 1) * ONE_HOUR_SECONDS * 1000;
-      const retryAfterSeconds = Math.max(1, Math.ceil((nextHourMs - nowMs) / 1000));
+      const baseRetrySeconds = Math.max(1, Math.ceil((nextHourMs - nowMs) / 1000));
+      // Add bounded jitter to avoid thundering-herd retries at the exact UTC hour boundary.
+      const jitterSeconds = Math.floor(Math.random() * 60);
       return {
         allowed: false,
-        retryAfterSeconds,
+        retryAfterSeconds: Math.min(ONE_HOUR_SECONDS, baseRetrySeconds + jitterSeconds),
       };
     }
-
-    return {
-      allowed: true,
-      remaining: Math.max(0, this.maxPerHour - count),
-    };
   }
 
   async recordCost(costUsd: number, nowMs: number = Date.now()): Promise<void> {
@@ -159,28 +242,33 @@ export class DynamoDbOperationalStore
   }
 
   async getRollingSpendUsd(nowMs: number = Date.now()): Promise<number> {
-    const keys = [];
+    let pendingKeys: Array<{ pk: string; sk: string }> = [];
     for (let i = 0; i < 7; i += 1) {
       const day = formatUtcDayBucket(nowMs - i * DAY_SECONDS * 1000);
-      keys.push({ pk: 'budget#global', sk: `DAY#${day}` });
+      pendingKeys.push({ pk: 'budget#global', sk: `DAY#${day}` });
     }
 
-    const result = (await this.docClient.send(
-      new BatchGetCommand({
-        RequestItems: {
-          [this.tableName]: { Keys: keys },
-        },
-      }),
-    )) as {
-      Responses?: Record<string, Array<{ spendMicroUsd?: number }>> | undefined;
-    };
-
-    const rows = result.Responses?.[this.tableName] ?? [];
     let totalMicroUsd = 0;
-    for (const row of rows) {
-      if (typeof row.spendMicroUsd === 'number' && Number.isFinite(row.spendMicroUsd)) {
-        totalMicroUsd += row.spendMicroUsd;
+    for (let attempt = 0; attempt < 3 && pendingKeys.length > 0; attempt += 1) {
+      const result = (await this.docClient.send(
+        new BatchGetCommand({
+          RequestItems: {
+            [this.tableName]: { Keys: pendingKeys },
+          },
+        }),
+      )) as {
+        Responses?: Record<string, Array<{ spendMicroUsd?: number }>> | undefined;
+        UnprocessedKeys?: Record<string, { Keys?: Array<{ pk: string; sk: string }> }> | undefined;
+      };
+
+      const rows = result.Responses?.[this.tableName] ?? [];
+      for (const row of rows) {
+        if (typeof row.spendMicroUsd === 'number' && Number.isFinite(row.spendMicroUsd)) {
+          totalMicroUsd += row.spendMicroUsd;
+        }
       }
+
+      pendingKeys = result.UnprocessedKeys?.[this.tableName]?.Keys ?? [];
     }
 
     return Number((totalMicroUsd / MICRO_USD_SCALE).toFixed(8));
@@ -224,5 +312,39 @@ export class DynamoDbOperationalStore
         },
       }),
     );
+  }
+
+  async recordUniquePrReviewedIfAbsent(input: {
+    readonly installationId: number;
+    readonly repositoryId: number;
+    readonly pullNumber: number;
+    readonly recordedAtMs: number;
+  }): Promise<boolean> {
+    const weekKey = formatIsoWeekKey(input.recordedAtMs);
+    const ttl = Math.floor(input.recordedAtMs / 1000) + 14 * DAY_SECONDS;
+    try {
+      await this.docClient.send(
+        new PutCommand({
+          TableName: this.tableName,
+          Item: {
+            pk: `pr-week#${String(input.installationId)}#${String(input.repositoryId)}#${String(input.pullNumber)}#${weekKey}`,
+            sk: 'REVIEWED',
+            entityType: 'UNIQUE_PR_WEEK',
+            installationId: input.installationId,
+            repositoryId: input.repositoryId,
+            pullNumber: input.pullNumber,
+            weekKey,
+            ttl,
+          },
+          ConditionExpression: 'attribute_not_exists(pk)',
+        }),
+      );
+      return true;
+    } catch (error) {
+      if (isConditionalCheckFailed(error)) {
+        return false;
+      }
+      throw error;
+    }
   }
 }

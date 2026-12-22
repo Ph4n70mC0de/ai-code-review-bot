@@ -150,7 +150,7 @@ export function parseUnifiedDiffPatch(patch: string | undefined): ParsedDiffPatc
       currentHunk.newCursor += 1;
       currentHunk.oldRemaining -= 1;
       currentHunk.newRemaining -= 1;
-      commentableLeftLines.add(oldLine);
+      // GitHub PR Reviews API accepts unchanged context lines on RIGHT only (LEFT is deletions-only).
       commentableRightLines.add(newLine);
       currentHunk.lines.push({
         type: 'context',
@@ -218,6 +218,9 @@ export function areLinesInSameHunk(
     let hasStart = false;
     let hasEnd = false;
     for (const line of hunk.lines) {
+      if (side === 'LEFT' && line.type !== 'delete') {
+        continue;
+      }
       const num = side === 'RIGHT' ? line.newLineNumber : line.oldLineNumber;
       if (num === null) {
         continue;

@@ -131,16 +131,20 @@ describe('finding validation security boundaries', () => {
     expect(finding?.resources.every((r) => r.url.startsWith('https://'))).toBe(true);
   });
 
-  it('strips bare URLs, reference-style links, nested empty-alt links, tilde fences, and sanitizes Check Run summary/abstention', async () => {
+  it('strips bare URLs, underscore-wrapped URLs, balanced nested-bracket links, and backtick paths', async () => {
     const dirty = [
-      'Visit https://evil.example/phish or www.evil.example now.',
+      'Visit https://evil.example/phish or _https://evil.example/u_ or _www.evil.example_ now.',
       '[![](https://evil.example/px.gif)](https://evil.example/click)',
+      '[click [here]](&#104;ttps://evil.example/phish)',
+      '[click [here]](//evil.example/phish)',
+      '[click [here]](javascript:alert(1))',
       '[ref link][1]\n\n[1]: https://evil.example/ref',
       '~~~js\nalert(1)\n~~~',
     ].join('\n');
     const clean = sanitizeMarkdownText(dirty);
     expect(clean).not.toContain('https://evil.example');
-    expect(clean).not.toContain('www.evil.example');
+    expect(clean).not.toContain('evil.example');
+    expect(clean).not.toContain('javascript:');
     expect(clean).not.toContain('~~~');
     expect(clean).not.toContain('[1]:');
 

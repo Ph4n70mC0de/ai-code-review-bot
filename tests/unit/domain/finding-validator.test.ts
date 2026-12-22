@@ -146,4 +146,25 @@ describe('validateCandidateFindings', () => {
     expect(result.rejectedFindings).toHaveLength(1);
     expect(result.rejectedFindings[0]?.reason).toBe('unmapped_line_and_ungrounded_evidence');
   });
+
+  it('accepts paraphrased and short-identifier evidence on inline-eligible AI High/Critical findings while rejecting trivial text', () => {
+    const context = makeContext();
+    const paraphrased = makeCandidate({
+      finding_id: 'dddddddddddddddddddddddd',
+      evidence: 'The changed query concatenates an untrusted user id into a SQL statement.',
+    });
+    const shortId = makeCandidate({
+      finding_id: 'eeeeeeeeeeeeeeeeeeeeeeee',
+      evidence: 'Uses eval(x) on user input',
+    });
+    const trivial = makeCandidate({
+      finding_id: 'ffffffffffffffffffffffff',
+      evidence: 'bad bug',
+    });
+
+    const result = validateCandidateFindings([paraphrased, shortId, trivial], context);
+    expect(result.validFindings).toHaveLength(2);
+    expect(result.rejectedFindings).toHaveLength(1);
+    expect(result.rejectedFindings[0]?.reason).toBe('weak_evidence');
+  });
 });

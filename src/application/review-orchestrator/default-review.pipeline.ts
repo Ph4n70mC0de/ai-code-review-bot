@@ -172,6 +172,9 @@ export class DefaultReviewPipeline implements ReviewPipeline {
       reviewId: input.message.reviewId,
       correlationId: input.message.correlationId,
       context,
+      ...(repoConfig?.maxContextTokens !== undefined
+        ? { maxInputTokens: repoConfig.maxContextTokens }
+        : {}),
     });
 
     if (aiResult.usage && this.usageRecorder) {
@@ -192,6 +195,11 @@ export class DefaultReviewPipeline implements ReviewPipeline {
     return {
       candidateFindingsCount: aiResult.candidateFindings.length,
       analysis: envelope,
+      ...(aiResult.scannerDurationMs !== undefined
+        ? { scannerDurationMs: aiResult.scannerDurationMs }
+        : {}),
+      ...(aiResult.aiDurationMs !== undefined ? { aiDurationMs: aiResult.aiDurationMs } : {}),
+      promptVersion: aiResult.promptVersion,
     };
   };
 

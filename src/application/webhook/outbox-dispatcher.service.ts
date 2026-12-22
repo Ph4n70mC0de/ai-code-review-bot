@@ -12,6 +12,7 @@ export interface DynamoDbStreamRecord {
   eventName?: string | undefined;
   dynamodb?: {
     SequenceNumber?: string | undefined;
+    OldImage?: Record<string, DynamoDbAttributeValue> | undefined;
     NewImage?: Record<string, DynamoDbAttributeValue> | undefined;
   };
 }

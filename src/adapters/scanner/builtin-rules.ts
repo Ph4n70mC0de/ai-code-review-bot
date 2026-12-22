@@ -113,7 +113,7 @@ export const BUILTIN_RULES: readonly BuiltInRule[] = [
     owaspReference: 'A03:2021',
     resourceIds: ['sql-injection-prevention'],
     pattern:
-      /(?:\.(?:query|execute|raw)\s*\(\s*`[^`]*\$\{[^`]*`|\.(?:query|execute|raw)\s*\([^)]*\+[^)]*\))/,
+      /(?:\.(?:query|execute|raw)\s*\(\s*`[^`]*\$\{[^`]*`|\.(?:query|execute|raw)\s*\(\s*(?:["'][^"']*["']\s*\+|[A-Za-z_$][\w$.]*\s*\+\s*["']))/,
   },
   {
     id: 'builtin.py.dynamic-code-eval',
@@ -194,7 +194,7 @@ export const BUILTIN_RULES: readonly BuiltInRule[] = [
     owaspReference: 'A07:2021',
     resourceIds: ['secrets-management-cheat-sheet'],
     pattern:
-      /(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-(?:proj-)?[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)/,
+      /(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|(?<![A-Za-z0-9-])sk-(?:proj-)?[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)/,
     redactEvidenceLine: true,
     scanComments: true,
   },

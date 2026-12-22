@@ -41,8 +41,15 @@ function capText(text: string, maxChars: number): string {
     return text;
   }
   const suffix = '\n\n_[Truncated to fit GitHub output limit.]_';
-  const headLimit = Math.max(0, maxChars - suffix.length);
-  return `${text.slice(0, headLimit).trimEnd()}${suffix}`.slice(0, maxChars);
+  const fenceClose = '\n```';
+  const initialLimit = Math.max(0, maxChars - suffix.length);
+  let head = text.slice(0, initialLimit).trimEnd();
+  const fenceCount = head.split('```').length - 1;
+  if (fenceCount % 2 === 1) {
+    const fencedLimit = Math.max(0, maxChars - suffix.length - fenceClose.length);
+    head = `${text.slice(0, fencedLimit).trimEnd()}${fenceClose}`;
+  }
+  return `${head}${suffix}`.slice(0, maxChars);
 }
 
 function confidenceLabel(confidence: number): 'high' | 'medium' | 'low' {
@@ -56,9 +63,10 @@ function confidenceLabel(confidence: number): 'high' | 'medium' | 'low' {
 }
 
 function formatLineRange(finding: EnrichedFinding): string {
+  const safePath = sanitizeInlinePath(finding.path);
   return finding.line_start === finding.line_end
-    ? `${finding.path}:${String(finding.line_start)}`
-    : `${finding.path}:${String(finding.line_start)}-${String(finding.line_end)}`;
+    ? `${safePath}:${String(finding.line_start)}`
+    : `${safePath}:${String(finding.line_start)}-${String(finding.line_end)}`;
 }
 
 /**

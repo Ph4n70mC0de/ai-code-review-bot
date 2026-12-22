@@ -76,6 +76,7 @@ export function buildProductionReviewPipeline(params: {
   const prContextService = new PrContextService({
     githubClient,
     logger: params.logger,
+    includeRawContent: env['ENABLE_SEMGREP'] === 'true',
   });
 
   const builtInAnalyzer = new BuiltInStaticAnalyzer({ logger: params.logger });
@@ -199,6 +200,7 @@ function getDefaultHandler(): (event: SqsBatchEvent) => Promise<BatchResponse> {
     pipeline,
     logger,
     fairnessLimiter: operationalStore,
+    uniquePrTracker: operationalStore,
     metrics,
     ...(visibilityAdapter !== undefined ? { visibilityAdapter } : {}),
   });

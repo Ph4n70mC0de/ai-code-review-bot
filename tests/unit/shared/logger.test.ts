@@ -103,4 +103,27 @@ describe('shared structured logger and redaction', () => {
     expect(redacted['token']).toBe('[REDACTED]');
     expect(redacted['self']).toBe('[Circular]');
   });
+
+  it('does not corrupt kebab-case identifiers, preserves trailing content after truncated PEM, and keeps numeric token telemetry', () => {
+    const safeSample = redactSensitiveData({
+      input_tokens: 1200,
+      output_tokens: 300,
+      estimated_tokens: 1500,
+      max_input_tokens: 24000,
+      queueName: 'task-queue-processor-v1',
+      pkg: 'flask-sqlalchemy-session',
+      keyArn: 'disk-encryption-key-arn',
+      truncatedDiff: 'line1\n+-----BEGIN RSA PRIVATE KEY-----\n+foo\n@@ -50,5 +50,5 @@\n+eval(x)',
+    }) as Record<string, unknown>;
+
+    expect(safeSample['input_tokens']).toBe(1200);
+    expect(safeSample['output_tokens']).toBe(300);
+    expect(safeSample['estimated_tokens']).toBe(1500);
+    expect(safeSample['max_input_tokens']).toBe(24000);
+    expect(safeSample['queueName']).toBe('task-queue-processor-v1');
+    expect(safeSample['pkg']).toBe('flask-sqlalchemy-session');
+    expect(safeSample['keyArn']).toBe('disk-encryption-key-arn');
+    expect(String(safeSample['truncatedDiff'])).not.toContain('BEGIN RSA PRIVATE KEY');
+    expect(String(safeSample['truncatedDiff'])).toContain('eval(x)');
+  });
 });

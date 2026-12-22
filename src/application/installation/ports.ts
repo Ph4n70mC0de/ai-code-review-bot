@@ -2,7 +2,12 @@ import type { InstallationStatus } from '../../domain/installation/types.js';
 import type { ReviewJobState } from '../../domain/review/types.js';
 
 export type InstallationItemEntityType =
-  'REPOSITORY_INSTALLATION' | 'REVIEW_JOB' | 'OUTBOX' | 'PUBLICATION';
+  | 'REPOSITORY_INSTALLATION'
+  | 'REPOSITORY_CONFIG'
+  | 'REVIEW_JOB'
+  | 'OUTBOX'
+  | 'PUBLICATION'
+  | 'REVIEW_USAGE';
 
 export interface InstallationScopedItem {
   readonly pk: string;

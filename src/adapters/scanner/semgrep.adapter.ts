@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -169,15 +170,15 @@ function reconstructFileContentForScan(file: PreparedReviewFile): string {
   return lines.join('\n');
 }
 
-const DEFAULT_LOCAL_RULES_PATH = path.resolve(
-  import.meta.dirname,
-  '..',
-  '..',
-  '..',
-  'resources',
-  'semgrep',
-  'rules.yml',
-);
+function resolveDefaultLocalRulesPath(): string {
+  const bundledPath = path.resolve(import.meta.dirname, 'resources', 'semgrep', 'rules.yml');
+  if (existsSync(bundledPath)) {
+    return bundledPath;
+  }
+  return path.resolve(import.meta.dirname, '..', '..', '..', 'resources', 'semgrep', 'rules.yml');
+}
+
+const DEFAULT_LOCAL_RULES_PATH = resolveDefaultLocalRulesPath();
 
 async function defaultSemgrepRunner(request: SemgrepRunRequest): Promise<SemgrepRunOutput> {
   const args = [

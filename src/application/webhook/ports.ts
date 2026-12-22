@@ -59,7 +59,9 @@ export interface UpdateInstallationRepositoriesInput {
 
 export interface WebhookIngestionRepository {
   getInstallationStatus(installationId: number): Promise<InstallationStatus | null>;
+  hasDelivery?(deliveryId: string): Promise<boolean>;
   isRepositoryEnabled?(installationId: number, repositoryId: number): Promise<boolean>;
+  isRepositoryConfigEnabled?(installationId: number, repositoryId: number): Promise<boolean>;
   getJobStatus?(reviewId: string): Promise<string | null>;
   findLatestJobByHeadSha?(
     installationId: number,

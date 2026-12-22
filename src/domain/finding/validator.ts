@@ -54,14 +54,12 @@ const EVIDENCE_STOPWORDS = new Set([
   'import',
   'value',
   'input',
-  'query',
   'string',
   'number',
   'boolean',
   'result',
   'error',
   'config',
-  'users',
   'data',
   'item',
   'items',
@@ -92,20 +90,24 @@ function normalizeCandidatePath(rawPath: string): string | null {
 }
 
 function isEvidenceGroundedInFile(evidence: string, file: PreparedReviewFile): boolean {
-  const haystack = `${file.patch}\n${file.surroundingContext ?? ''}`.replace(/\s+/g, ' ').trim();
+  const cleanedPatch = file.patch.replace(/^[+\- ]/gm, '');
+  const haystack = `${cleanedPatch}\n${file.surroundingContext ?? ''}`
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
 
   if (haystack.length === 0) {
     return false;
   }
 
-  const normalizedEvidence = evidence.replace(/\s+/g, ' ').trim();
+  const normalizedEvidence = evidence.replace(/\s+/g, ' ').trim().toLowerCase();
   if (normalizedEvidence.length >= 8 && haystack.includes(normalizedEvidence)) {
     return true;
   }
 
   const tokens = normalizedEvidence
-    .split(/[^A-Za-z0-9_$.]+/)
-    .filter((token) => token.length >= 5 && !EVIDENCE_STOPWORDS.has(token.toLowerCase()));
+    .split(/[^a-z0-9_$.]+/)
+    .filter((token) => token.length >= 4 && !EVIDENCE_STOPWORDS.has(token));
 
   return tokens.some((token) => haystack.includes(token));
 }
@@ -222,14 +224,19 @@ export function validateCandidateFindings(
     const isAiOnlyHighImpact =
       !candidate.source.includes('static-analysis') &&
       (candidate.severity === 'critical' || candidate.severity === 'high');
-    if (isAiOnlyHighImpact && !evidenceGrounded) {
-      rejectedFindings.push({
-        findingId: candidate.finding_id,
-        path: normalizedPath,
-        reason: 'weak_evidence',
-        detail: 'High/critical AI finding evidence could not be grounded in the analyzed file.',
-      });
-      continue;
+    if (isAiOnlyHighImpact) {
+      const trimmedEvidence = candidate.evidence.trim();
+      const wordCount = trimmedEvidence.split(/\s+/).filter((w) => w.length > 0).length;
+      if (!evidenceGrounded && (trimmedEvidence.length < 15 || wordCount < 3)) {
+        rejectedFindings.push({
+          findingId: candidate.finding_id,
+          path: normalizedPath,
+          reason: 'weak_evidence',
+          detail:
+            'High/critical AI finding requires grounded or descriptive evidence (at least 15 characters and 3 words).',
+        });
+        continue;
+      }
     }
 
     const sanitized = sanitizeFindingFields(candidate, normalizedPath);

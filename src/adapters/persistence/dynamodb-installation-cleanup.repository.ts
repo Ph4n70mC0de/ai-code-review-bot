@@ -37,9 +37,11 @@ function isConditionalCheckFailed(error: unknown): boolean {
 function isInstallationEntityType(value: unknown): value is InstallationItemEntityType {
   return (
     value === 'REPOSITORY_INSTALLATION' ||
+    value === 'REPOSITORY_CONFIG' ||
     value === 'REVIEW_JOB' ||
     value === 'OUTBOX' ||
-    value === 'PUBLICATION'
+    value === 'PUBLICATION' ||
+    value === 'REVIEW_USAGE'
   );
 }
 

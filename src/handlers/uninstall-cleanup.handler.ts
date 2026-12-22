@@ -55,6 +55,11 @@ export function createUninstallCleanupHandler(
         continue;
       }
 
+      // Defense-in-depth against stream recursion: only react on transitions into `deleted`.
+      if (record.dynamodb?.OldImage?.['status']?.S === 'deleted') {
+        continue;
+      }
+
       const installationIdRaw = image['installationId']?.N;
       const installationId = installationIdRaw !== undefined ? Number(installationIdRaw) : NaN;
       if (!Number.isInteger(installationId) || installationId <= 0) {

@@ -404,10 +404,8 @@ export class AiCodeReviewBotStack extends cdk.Stack {
           'dynamodb:BatchGetItem',
           'dynamodb:PutItem',
           'dynamodb:UpdateItem',
-          'dynamodb:Query',
-          'dynamodb:ConditionCheckItem',
         ],
-        resources: [this.reviewJobsTable.tableArn, `${this.reviewJobsTable.tableArn}/index/*`],
+        resources: [this.reviewJobsTable.tableArn],
       }),
     );
     reviewWorkerRole.addToPolicy(
@@ -531,6 +529,7 @@ export class AiCodeReviewBotStack extends cdk.Stack {
         onFailure: new SqsDlq(this.outboxStreamDlq),
         filters: [
           lambda.FilterCriteria.filter({
+            eventName: lambda.FilterRule.or('INSERT', 'MODIFY') as unknown,
             dynamodb: {
               NewImage: {
                 entityType: {
@@ -713,12 +712,39 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       alarmDescription: 'Outbox reconciler dead-lettered a poison item after max attempts',
     });
 
-    new cloudwatch.Alarm(this, 'WeeklySpendAlarm', {
+    new cloudwatch.Alarm(this, 'DailySpendWarningAlarm', {
       metric: appMetric('AiEstimatedCostUsd', 'Sum', 1440),
-      threshold: 120,
+      threshold: 25,
       evaluationPeriods: 1,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      alarmDescription: 'Daily AI estimated spend reached warning threshold toward weekly budget',
+      alarmDescription: 'Daily AI estimated spend exceeded $25 warning threshold',
+    });
+
+    new cloudwatch.Alarm(this, 'WeeklySpendAlarm', {
+      metric: appMetric('AiEstimatedCostUsd', 'Sum', 1440),
+      threshold: 22,
+      evaluationPeriods: 7,
+      datapointsToAlarm: 6,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription:
+        'Sustained daily AI estimated spend trending toward the $150 weekly budget ceiling',
+    });
+
+    new cloudwatch.Alarm(this, 'ReviewCompletionRateAlarm', {
+      metric: new cloudwatch.MathExpression({
+        expression: 'IF((completed + failed) > 0, (completed / (completed + failed)) * 100, 100)',
+        usingMetrics: {
+          completed: appMetric('ReviewJobCompleted', 'Sum', 15),
+          failed: appMetric('ReviewJobFailedPermanent', 'Sum', 15),
+        },
+        period: cdk.Duration.minutes(15),
+      }),
+      comparisonOperator: cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
+      threshold: 90,
+      evaluationPeriods: 2,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription:
+        'Review completion rate fell below 90% over two consecutive 15-minute periods',
     });
 
     // CloudWatch Operational Dashboard (Section 18.2)
@@ -874,14 +900,34 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       }),
       new cloudwatch.GraphWidget({
         title: 'Application Outcomes & Spend (EMF)',
-        width: 24,
+        width: 12,
         left: [
           appMetric('WebhookAccepted', 'Sum', 5),
+          appMetric('WebhookDuplicate', 'Sum', 5),
           appMetric('WebhookSignatureFailure', 'Sum', 5),
           appMetric('ReviewJobCompleted', 'Sum', 5),
           appMetric('ReviewJobPartial', 'Sum', 5),
+          appMetric('ReviewJobFailedPermanent', 'Sum', 5),
         ],
         right: [appMetric('AiEstimatedCostUsd', 'Sum', 60)],
+      }),
+      new cloudwatch.GraphWidget({
+        title: 'Review Throughput, Provider Health & Noise (EMF)',
+        width: 12,
+        left: [
+          appMetric('UniquePrReviewed', 'Sum', 60),
+          appMetric('RevisionJobCompleted', 'Sum', 60),
+          appMetric('ReviewJobSkipped', 'Sum', 15),
+          appMetric('ReviewJobCancelled', 'Sum', 15),
+          appMetric('ReviewJobSuperseded', 'Sum', 15),
+          appMetric('AiProviderError', 'Sum', 5),
+          appMetric('GitHubRateLimited', 'Sum', 5),
+        ],
+        right: [
+          appMetric('AiTokensTotal', 'Sum', 15),
+          appMetric('FindingsPublished', 'Sum', 15),
+          appMetric('FindingsSuppressed', 'Sum', 15),
+        ],
       }),
     );
 

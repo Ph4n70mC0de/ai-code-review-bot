@@ -176,10 +176,50 @@ describe('UninstallCleanupService', () => {
         ttlEpochSeconds: expectedTtl,
       },
     ]);
-    expect(ttlUpdates).toHaveLength(3);
-    expect(ttlUpdates.some((u) => u.pk === 'installation#101' && u.sk === 'METADATA')).toBe(true);
+    expect(ttlUpdates).toHaveLength(2);
+    expect(ttlUpdates.some((u) => u.pk === 'installation#101' && u.sk === 'METADATA')).toBe(false);
     expect(audits).toHaveLength(1);
     expect(audits[0]?.cleanupId).toBe('clean-fixed-1');
+  });
+
+  it('skips webhook_uninstall cleanly when installation is active again and cleans up REPOSITORY_CONFIG + REVIEW_USAGE', async () => {
+    const activeRepo = createFakeCleanupRepo({ status: 'active', items: [] });
+    const activeService = new UninstallCleanupService({
+      repository: activeRepo.repository,
+      logger,
+      now: fixedNow,
+    });
+    const skipped = await activeService.cleanupInstallation({
+      installationId: 101,
+      trigger: 'webhook_uninstall',
+      initiatedBy: 'github-stream',
+      reason: 'installation_deleted',
+      dryRun: false,
+      confirmed: true,
+    });
+    expect(skipped.applied.auditRecorded).toBe(false);
+    expect(activeRepo.deletedKeys).toHaveLength(0);
+
+    const repo = createFakeCleanupRepo({
+      status: 'deleted',
+      items: [
+        { pk: 'repo-config#101#202', sk: 'CONFIG', entityType: 'REPOSITORY_CONFIG' },
+        { pk: 'review#101#202#1#sha#1.0.0', sk: 'USAGE', entityType: 'REVIEW_USAGE' },
+      ],
+    });
+    const svc = new UninstallCleanupService({ repository: repo.repository, logger, now: fixedNow });
+    const res = await svc.cleanupInstallation({
+      installationId: 101,
+      trigger: 'webhook_uninstall',
+      initiatedBy: 'github-stream',
+      reason: 'installation_deleted',
+      dryRun: false,
+      confirmed: true,
+    });
+    expect(res.applied.repositoriesDeleted).toBe(1);
+    expect(res.applied.recordsTtlUpdated).toBe(1);
+    expect(repo.deletedKeys).toEqual([{ pk: 'repo-config#101#202', sk: 'CONFIG' }]);
+    expect(repo.ttlUpdates[0]?.sk).toBe('USAGE');
   });
 
   it('is idempotent when terminal records already have a bounded TTL equal to or shorter than policy', async () => {
@@ -208,8 +248,7 @@ describe('UninstallCleanupService', () => {
       confirmed: true,
     });
 
-    expect(ttlUpdates).toHaveLength(1);
-    expect(ttlUpdates[0]?.pk).toBe('installation#101');
+    expect(ttlUpdates).toHaveLength(0);
     expect(result.planned.recordsToSetTtl).toBe(0);
   });
 });

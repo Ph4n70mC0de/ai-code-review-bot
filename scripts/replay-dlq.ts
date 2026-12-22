@@ -1,14 +1,20 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { CachedOctokitInstallationTokenProvider } from '../src/adapters/github/installation-token.provider.js';
+import { OctokitGitHubClient } from '../src/adapters/github/octokit-github.client.js';
 import { DynamoDbReviewJobRepository } from '../src/adapters/persistence/dynamodb-review-job.repository.js';
 import { SqsDlqAdapter } from '../src/adapters/queue/sqs-dlq.adapter.js';
+import { SecretsManagerGitHubAppCredentialsProvider } from '../src/adapters/secrets/secrets-manager-github-app-credentials.provider.js';
 import {
   DlqReplayService,
   type DlqOperationMode,
   type DlqReplayReport,
 } from '../src/application/operations/dlq-replay.service.js';
+import type { PrFreshnessResult } from '../src/application/review-orchestrator/ports.js';
+import type { ReviewQueueMessage } from '../src/application/webhook/ports.js';
 import { createLogger } from '../src/shared/logger.js';
 
 export interface ReplayCliConfig {
@@ -16,6 +22,7 @@ export interface ReplayCliConfig {
   readonly dlqUrl?: string | undefined;
   readonly queueUrl?: string | undefined;
   readonly tableName?: string | undefined;
+  readonly githubSecretArn?: string | undefined;
   readonly maxMessages: number;
   readonly dryRun: boolean;
   readonly confirmed: boolean;
@@ -34,6 +41,7 @@ export function parseReplayCliArgs(
   let dlqUrl = env['REVIEW_DLQ_URL'];
   let queueUrl = env['REVIEW_QUEUE_URL'];
   let tableName = env['TABLE_NAME'];
+  let githubSecretArn = env['GITHUB_APP_PRIVATE_KEY_SECRET_ARN'];
   let maxMessages = 10;
   let forceDryRun = false;
   let confirmed = false;
@@ -72,6 +80,12 @@ export function parseReplayCliArgs(
       case '--table-name':
         if (next !== undefined) {
           tableName = next;
+          i += 1;
+        }
+        break;
+      case '--github-secret-arn':
+        if (next !== undefined) {
+          githubSecretArn = next;
           i += 1;
         }
         break;
@@ -138,6 +152,7 @@ export function parseReplayCliArgs(
     ...(dlqUrl !== undefined ? { dlqUrl } : {}),
     ...(queueUrl !== undefined ? { queueUrl } : {}),
     ...(tableName !== undefined ? { tableName } : {}),
+    ...(githubSecretArn !== undefined ? { githubSecretArn } : {}),
     maxMessages,
     dryRun,
     confirmed,
@@ -167,7 +182,43 @@ export async function runReplayCli(config: ReplayCliConfig): Promise<DlqReplayRe
     mainQueueUrl: config.queueUrl ?? '',
   });
   const logger = createLogger({ level: 'info' });
-  const service = new DlqReplayService({ queue, repository, logger });
+  let checkPrFreshness: ((message: ReviewQueueMessage) => Promise<PrFreshnessResult>) | undefined;
+  if (config.githubSecretArn) {
+    const githubClient = new OctokitGitHubClient({
+      tokenProvider: new CachedOctokitInstallationTokenProvider({
+        credentialsProvider: new SecretsManagerGitHubAppCredentialsProvider({
+          client: new SecretsManagerClient({}),
+          secretArn: config.githubSecretArn,
+        }),
+      }),
+    });
+    checkPrFreshness = async (message: ReviewQueueMessage): Promise<PrFreshnessResult> => {
+      const [owner, repo] = message.repositoryFullName.split('/');
+      if (!owner || !repo) {
+        return { fresh: false, currentHeadSha: message.headSha, reason: 'closed' };
+      }
+      const head = await githubClient.getCurrentPullRequestHead({
+        installationId: message.installationId,
+        owner,
+        repo,
+        pullNumber: message.pullNumber,
+      });
+      if (head.state !== 'open') {
+        return { fresh: false, currentHeadSha: head.headSha, reason: 'closed' };
+      }
+      if (head.headSha !== message.headSha) {
+        return { fresh: false, currentHeadSha: head.headSha, reason: 'sha_changed' };
+      }
+      return { fresh: true, currentHeadSha: head.headSha };
+    };
+  }
+
+  const service = new DlqReplayService({
+    queue,
+    repository,
+    logger,
+    ...(checkPrFreshness !== undefined ? { checkPrFreshness } : {}),
+  });
 
   return service.execute({
     mode: config.mode,

@@ -76,28 +76,27 @@ describe('OpenAIReviewProvider', () => {
       },
     });
 
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          id: 'resp_1',
-          status: 'completed',
-          output_text: makeStructuredOutputJson([makeValidRawFindingPayload()]),
-          usage: { input_tokens: 1200, output_tokens: 300 },
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      ),
-    );
+    let clock = 100;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(() => {
+      clock += 250;
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            id: 'resp_1',
+            status: 'completed',
+            output_text: makeStructuredOutputJson([makeValidRawFindingPayload()]),
+            usage: { input_tokens: 1200, output_tokens: 300 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+    });
 
     const apiKey = 'sk-proj-secretkeyvalue1234567890';
-    let clock = 100;
     const provider = new OpenAIReviewProvider({
       apiKeyProvider: { getApiKey: () => Promise.resolve(apiKey) },
       fetchFn: fetchMock,
-      now: () => {
-        const value = clock;
-        clock += 250;
-        return value;
-      },
+      now: () => clock,
       logger,
     });
 

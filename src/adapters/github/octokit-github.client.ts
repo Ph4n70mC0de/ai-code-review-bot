@@ -133,6 +133,7 @@ function normalizeFileStatus(status: string): ChangedFileRecord['status'] {
  * Octokit implementation of GitHubClient, keeping Octokit types isolated at the adapter boundary.
  */
 export class OctokitGitHubClient implements GitHubClient {
+  readonly maxFilesCapacity: number;
   private readonly tokenProvider: InstallationTokenProvider;
   private readonly createOctokit: (token: string) => OctokitLike;
   private readonly maxFilePages: number;
@@ -144,15 +145,31 @@ export class OctokitGitHubClient implements GitHubClient {
       options.createOctokit ??
       ((token: string) => new Octokit({ auth: token }) as unknown as OctokitLike);
     this.maxFilePages = options.maxFilePages ?? DEFAULT_MAX_FILE_PAGES;
+    this.maxFilesCapacity = this.maxFilePages * FILES_PER_PAGE;
     this.maxFileSizeBytes = options.maxFileSizeBytes ?? DEFAULT_MAX_FILE_SIZE_BYTES;
+  }
+
+  private async fetchToken(installationId: number): Promise<string> {
+    try {
+      return await this.tokenProvider.getToken(installationId);
+    } catch (error) {
+      // Map Octokit HTTP errors (e.g., 429/5xx during token minting) while letting AWS SDK errors pass through.
+      const status =
+        typeof error === 'object' && error !== null
+          ? (error as { status?: unknown }).status
+          : undefined;
+      if (typeof status === 'number') {
+        throw mapGitHubError(error);
+      }
+      throw error;
+    }
   }
 
   private async withClient<T>(
     installationId: number,
     fn: (octokit: OctokitLike) => Promise<T>,
   ): Promise<T> {
-    // Obtain token outside mapGitHubError so Secrets Manager/credential failures retain their true class.
-    const token = await this.tokenProvider.getToken(installationId);
+    const token = await this.fetchToken(installationId);
     try {
       const octokit = this.createOctokit(token);
       return await fn(octokit);
@@ -163,7 +180,7 @@ export class OctokitGitHubClient implements GitHubClient {
           : undefined;
       if (status === 401 && this.tokenProvider.invalidate) {
         this.tokenProvider.invalidate(installationId);
-        const refreshedToken = await this.tokenProvider.getToken(installationId);
+        const refreshedToken = await this.fetchToken(installationId);
         try {
           const refreshedOctokit = this.createOctokit(refreshedToken);
           return await fn(refreshedOctokit);
@@ -252,11 +269,20 @@ export class OctokitGitHubClient implements GitHubClient {
           ref: input.ref,
         });
       } catch (error) {
-        const status =
-          typeof error === 'object' && error !== null
-            ? (error as { status?: unknown }).status
-            : undefined;
-        if (status === 404) {
+        const err = (typeof error === 'object' && error !== null ? error : {}) as {
+          status?: unknown;
+          message?: unknown;
+          response?: { data?: { errors?: Array<{ code?: unknown }> } };
+        };
+        if (err.status === 404) {
+          return null;
+        }
+        const tooLargeError =
+          err.status === 403 &&
+          ((typeof err.message === 'string' && /too large|too_large/i.test(err.message)) ||
+            (Array.isArray(err.response?.data?.errors) &&
+              err.response.data.errors.some((e) => e.code === 'too_large')));
+        if (tooLargeError) {
           return null;
         }
         throw error;

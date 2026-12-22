@@ -44,6 +44,8 @@ describe('unified diff patch parser', () => {
     expect(isCommentableDiffLine(parsed, 1, 'RIGHT')).toBe(true);
     expect(isCommentableDiffLine(parsed, 2, 'RIGHT')).toBe(true);
     expect(isCommentableDiffLine(parsed, 99, 'RIGHT')).toBe(false);
+    // LEFT side is deletions-only in GitHub's PR Reviews API (context line 1 is excluded).
+    expect(isCommentableDiffLine(parsed, 1, 'LEFT')).toBe(false);
     expect(isCommentableDiffLine(parsed, 2, 'LEFT')).toBe(true);
     expect(isCommentableDiffLine(parsed, 3, 'LEFT')).toBe(false);
   });

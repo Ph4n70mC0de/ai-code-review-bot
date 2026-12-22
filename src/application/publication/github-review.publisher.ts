@@ -1,3 +1,4 @@
+import { sanitizeSingleLineTitle } from '../../domain/finding/output-sanitizer.js';
 import type { EnrichedFinding } from '../../domain/policies/publication-policy.js';
 import type {
   PreparedPullRequestContext,
@@ -107,6 +108,8 @@ export class GitHubReviewPublisher {
     readonly reason: string;
     readonly existingCheckRunId?: number | undefined;
   }): Promise<{ readonly checkRunId: number }> {
+    const safeReason =
+      sanitizeSingleLineTitle(input.reason, 120).replace(/`/g, '') || 'unspecified';
     const result = await this.githubClient.createOrUpdateCheckRun({
       installationId: input.ref.installationId,
       owner: input.ref.owner,
@@ -115,8 +118,8 @@ export class GitHubReviewPublisher {
       name: this.checkRunName,
       status: 'completed',
       conclusion: 'neutral',
-      title: `Review skipped (${input.reason})`,
-      summary: `No eligible source files were reviewed (reason: \`${input.reason}\`).`,
+      title: `Review skipped (${safeReason})`,
+      summary: `No eligible source files were reviewed (reason: \`${safeReason}\`).`,
       ...(input.existingCheckRunId !== undefined ? { checkRunId: input.existingCheckRunId } : {}),
     });
 

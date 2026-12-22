@@ -44,6 +44,9 @@ describe('BuiltInStaticAnalyzer deterministic rules', () => {
       "execFile('git', ['status']);",
       'el.textContent = userText;',
       "db.query('SELECT * FROM users WHERE id = $1', [reqId]);",
+      "db.query('SELECT * FROM users WHERE id = $1', [offset + 1]);",
+      "const queue = 'task-queue-processor-v1';",
+      "const pkg = 'flask-sqlalchemy-session';",
     ]);
 
     const result = await analyzer.scan({

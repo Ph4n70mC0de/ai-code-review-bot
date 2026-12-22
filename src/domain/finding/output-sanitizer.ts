@@ -1,11 +1,12 @@
 import { redactCodeSnippet } from '../../shared/redaction.js';
 
-const MARKDOWN_IMAGE_PATTERN = /!\[([^\]]*)\]\([^)]*\)/g;
-const MARKDOWN_LINK_PATTERN = /\[([^\]]*)\]\([^)]*\)/g;
-const MARKDOWN_REF_IMAGE_PATTERN = /!\[([^\]]*)\]\s*\[[^\]]*\]/g;
-const MARKDOWN_REF_LINK_PATTERN = /\[([^\]]*)\]\s*\[[^\]]*\]/g;
+const MARKDOWN_IMAGE_PATTERN = /!\[((?:[^[\]]|\[[^\]]*\])*)\]\([^)]*\)/g;
+const MARKDOWN_LINK_PATTERN = /\[((?:[^[\]]|\[[^\]]*\])*)\]\([^)]*\)/g;
+const MARKDOWN_REF_IMAGE_PATTERN = /!\[((?:[^[\]]|\[[^\]]*\])*)\]\s*\[[^\]]*\]/g;
+const MARKDOWN_REF_LINK_PATTERN = /\[((?:[^[\]]|\[[^\]]*\])*)\]\s*\[[^\]]*\]/g;
 const MARKDOWN_REF_DEF_PATTERN = /^\s*\[[^\]]+\]:\s*\S+.*$/gm;
-const BARE_URL_PATTERN = /\b(?:https?:\/\/|www\.)\S+/gi;
+const BARE_URL_PATTERN = /(?<![A-Za-z0-9])(?:https?:\/\/|www\.)[^\s<>)\]]+/gi;
+const UNSAFE_SCHEME_PATTERN = /\b(?:javascript|vbscript):|data:text\/html/gi;
 const TRIPLE_BACKTICK_PATTERN = /```/g;
 const TRIPLE_TILDE_PATTERN = /~~~/g;
 
@@ -37,7 +38,8 @@ function stripMarkdownLinksAndUrls(input: string): string {
 
   return current
     .replace(MARKDOWN_REF_DEF_PATTERN, '')
-    .replace(BARE_URL_PATTERN, '[external-url-removed]');
+    .replace(BARE_URL_PATTERN, '[external-url-removed]')
+    .replace(UNSAFE_SCHEME_PATTERN, '[unsafe-scheme-removed]');
 }
 
 /**

@@ -34,18 +34,24 @@ const SENSITIVE_KEY_PATTERN =
 const SENSITIVE_KEY_SUBSTRING_PATTERN =
   /(token|secret|private[_-]?key|api[_-]?key|password|signature|credential)/i;
 
+const TOKEN_COUNT_TELEMETRY_KEY_PATTERN =
+  /(?:^|_)(?:input|output|total|estimated|max_input|max_output)_tokens$/i;
+
 const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$/g,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:(?!-----BEGIN )[\s\S])*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\r\n]+[+\- ]?[A-Za-z0-9+/=]{16,})*/g,
   /(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})/g,
-  /sk-(?:proj-)?[A-Za-z0-9_-]{16,}/g,
+  /(?<![A-Za-z0-9-])sk-(?:proj-)?[A-Za-z0-9_-]{16,}/g,
   /(?:AKIA|ASIA)[0-9A-Z]{16}/g,
   /xox[baprs]-[A-Za-z0-9-]{10,}/g,
   /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
   /\bBearer\s+\S+/gi,
 ];
 
-function isSensitiveKey(key: string): boolean {
+function isSensitiveKey(key: string, value?: unknown): boolean {
+  if (typeof value === 'number' && TOKEN_COUNT_TELEMETRY_KEY_PATTERN.test(key)) {
+    return false;
+  }
   return SENSITIVE_KEY_PATTERN.test(key) || SENSITIVE_KEY_SUBSTRING_PATTERN.test(key);
 }
 
@@ -106,7 +112,7 @@ function sanitizeValue(value: unknown, seen: WeakSet<object>, depth: number): un
 
     const sanitized: Record<string, unknown> = {};
     for (const [key, entryValue] of Object.entries(value)) {
-      if (isSensitiveKey(key)) {
+      if (isSensitiveKey(key, entryValue)) {
         sanitized[key] = REDACTED_VALUE;
       } else {
         sanitized[key] = sanitizeValue(entryValue, seen, depth + 1);

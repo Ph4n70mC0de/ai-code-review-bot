@@ -86,9 +86,43 @@ export class UninstallCleanupService {
 
     const installationStatus = await this.repository.getInstallationStatus(input.installationId);
     if (installationStatus === 'active' && !input.dryRun) {
-      throw new Error(
-        `Refusing destructive cleanup while installation ${String(input.installationId)} is active (trigger=${input.trigger}).`,
-      );
+      if (input.trigger === 'operator_cli') {
+        throw new Error(
+          `Refusing destructive cleanup while installation ${String(input.installationId)} is active (trigger=${input.trigger}).`,
+        );
+      }
+      // Out-of-order delayed stream record after reinstall: skip cleanly instead of looping into DLQ.
+      const currentDate = this.now();
+      const executedAt = currentDate.toISOString();
+      const targetTtlEpochSeconds =
+        Math.floor(currentDate.getTime() / 1000) + retentionDays * SECONDS_PER_DAY;
+      this.logger.warn('Skipping webhook_uninstall cleanup because installation is active again', {
+        installation_id: input.installationId,
+        trigger: input.trigger,
+      });
+      return {
+        cleanupId: this.cleanupIdFactory(),
+        installationId: input.installationId,
+        dryRun: false,
+        confirmed: input.confirmed,
+        installationStatus,
+        planned: {
+          totalItemsDiscovered: 0,
+          repositoriesToDelete: 0,
+          outboxToDelete: 0,
+          jobsToCancel: 0,
+          recordsToSetTtl: 0,
+        },
+        applied: {
+          repositoriesDeleted: 0,
+          outboxDeleted: 0,
+          jobsCancelled: 0,
+          recordsTtlUpdated: 0,
+          auditRecorded: false,
+        },
+        targetTtlEpochSeconds,
+        executedAt,
+      };
     }
 
     const items = await this.repository.listInstallationItems(input.installationId);
@@ -99,7 +133,10 @@ export class UninstallCleanupService {
     const auditTtlEpochSeconds = nowEpoch + AUDIT_RECORD_RETENTION_DAYS * SECONDS_PER_DAY;
     const cleanupId = this.cleanupIdFactory();
 
-    const reposToDelete = items.filter((item) => item.entityType === 'REPOSITORY_INSTALLATION');
+    const reposToDelete = items.filter(
+      (item) =>
+        item.entityType === 'REPOSITORY_INSTALLATION' || item.entityType === 'REPOSITORY_CONFIG',
+    );
     const outboxToDelete = items.filter((item) => item.entityType === 'OUTBOX');
     const jobsToCancel = items.filter(
       (item) =>
@@ -108,7 +145,7 @@ export class UninstallCleanupService {
         isCancellableOnUninstall(item.status),
     );
     const recordsToSetTtl = items.filter((item) => {
-      if (item.entityType === 'PUBLICATION') {
+      if (item.entityType === 'PUBLICATION' || item.entityType === 'REVIEW_USAGE') {
         return item.ttl === undefined || item.ttl > targetTtlEpochSeconds;
       }
       if (
@@ -191,16 +228,6 @@ export class UninstallCleanupService {
         updatedAt: executedAt,
       });
       recordsTtlUpdated += 1;
-    }
-
-    // Apply bounded retention TTL on the deleted INSTALLATION metadata record itself.
-    if (installationStatus === 'deleted') {
-      await this.repository.applyRetentionTtl({
-        pk: `installation#${String(input.installationId)}`,
-        sk: 'METADATA',
-        ttlEpochSeconds: targetTtlEpochSeconds,
-        updatedAt: executedAt,
-      });
     }
 
     await this.repository.recordCleanupAudit({

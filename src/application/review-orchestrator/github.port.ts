@@ -16,6 +16,7 @@ export interface PullRequestHeadState {
 }
 
 export interface GitHubClient {
+  readonly maxFilesCapacity?: number | undefined;
   readonly getPullRequest: (input: PullRequestRef) => Promise<PullRequestSnapshot>;
   readonly getCurrentPullRequestHead: (input: PullRequestRef) => Promise<PullRequestHeadState>;
   readonly listChangedFiles: (input: PullRequestRef) => Promise<ChangedFileRecord[]>;

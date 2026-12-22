@@ -130,18 +130,39 @@ export class DlqReplayService {
     const items: DlqReplayItemReport[] = [];
 
     for (const msg of messages) {
-      const result = await this.processMessage(msg, {
-        isLiveMutation,
-        purgeIneligible,
-        replayedBy: options.replayedBy?.trim() ?? '',
-        reason: options.reason?.trim() ?? '',
-        ...(options.reviewIdFilter !== undefined ? { reviewIdFilter: options.reviewIdFilter } : {}),
-        ...(options.installationIdFilter !== undefined
-          ? { installationIdFilter: options.installationIdFilter }
-          : {}),
-        seenReviewIds,
-      });
-      items.push(result);
+      try {
+        const result = await this.processMessage(msg, {
+          isLiveMutation,
+          purgeIneligible,
+          replayedBy: options.replayedBy?.trim() ?? '',
+          reason: options.reason?.trim() ?? '',
+          ...(options.reviewIdFilter !== undefined
+            ? { reviewIdFilter: options.reviewIdFilter }
+            : {}),
+          ...(options.installationIdFilter !== undefined
+            ? { installationIdFilter: options.installationIdFilter }
+            : {}),
+          seenReviewIds,
+        });
+        items.push(result);
+      } catch (error) {
+        try {
+          await this.queue.releaseVisibility(msg.receiptHandle);
+        } catch {
+          // Best-effort release so remaining messages in the batch proceed.
+        }
+        items.push({
+          messageId: msg.messageId,
+          ...(msg.approximateReceiveCount !== undefined
+            ? { approximateReceiveCount: msg.approximateReceiveCount }
+            : {}),
+          outcome: 'failed',
+          detail:
+            error instanceof Error
+              ? `Unexpected error inspecting/replaying message: ${error.message}`
+              : 'Unexpected error inspecting/replaying message.',
+        });
+      }
     }
 
     const eligibleCount = items.filter(
@@ -328,6 +349,17 @@ export class DlqReplayService {
       );
     }
 
+    const reportWithJob = { ...baseReport, jobStatus: job.status };
+    if (!canOperatorReplayState(job.status)) {
+      return this.releaseOrPurgeIneligible(
+        msg,
+        reportWithJob,
+        'skipped_terminal_state',
+        `Job status ${job.status} is not eligible for operator replay.`,
+        canPurge,
+      );
+    }
+
     const effectivePubVersion = queueMessage.publicationVersion ?? 'v1';
     const existingPublication = await this.repository.getPublication(
       queueMessage.reviewId,
@@ -335,13 +367,16 @@ export class DlqReplayService {
     );
     let replayPublicationVersion: string | undefined;
     if (existingPublication) {
-      // Allow operator replay of PARTIAL jobs by bumping the publication version.
-      if (job.status === 'PARTIAL' && existingPublication.outcome === 'PARTIAL') {
+      // Allow operator replay of PARTIAL jobs (including retry after a prior failed sendToMainQueue).
+      if (
+        existingPublication.outcome === 'PARTIAL' &&
+        (job.status === 'PARTIAL' || job.status === 'QUEUED')
+      ) {
         replayPublicationVersion = `${effectivePubVersion}-replay-${this.now().getTime().toString(36)}`;
       } else {
         return this.releaseOrPurgeIneligible(
           msg,
-          baseReport,
+          reportWithJob,
           'skipped_already_published',
           `Publication ${effectivePubVersion} already exists for ${queueMessage.reviewId}.`,
           canPurge,
@@ -354,23 +389,12 @@ export class DlqReplayService {
       if (!freshness.fresh) {
         return this.releaseOrPurgeIneligible(
           msg,
-          baseReport,
+          reportWithJob,
           'skipped_pr_stale',
           `PR head is stale or closed (current=${freshness.currentHeadSha}, reason=${freshness.reason ?? 'sha_changed'}).`,
           canPurge,
         );
       }
-    }
-
-    const reportWithJob = { ...baseReport, jobStatus: job.status };
-    if (!canOperatorReplayState(job.status)) {
-      return this.releaseOrPurgeIneligible(
-        msg,
-        reportWithJob,
-        'skipped_terminal_state',
-        `Job status ${job.status} is not eligible for operator replay.`,
-        canPurge,
-      );
     }
 
     if (!ctx.isLiveMutation) {

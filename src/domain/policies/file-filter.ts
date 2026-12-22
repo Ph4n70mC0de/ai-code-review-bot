@@ -103,10 +103,13 @@ const SECURITY_PRIORITY_PATTERNS: readonly RegExp[] = [
  * Rejects absolute paths, null bytes, or directory traversal segments (`..`).
  */
 export function isUnsafeRepositoryPath(filePath: string): boolean {
-  if (filePath.length === 0 || filePath.includes('\0') || filePath.startsWith('/')) {
+  if (filePath.length === 0 || filePath.includes('\0')) {
     return true;
   }
   const normalized = filePath.replace(/\\/g, '/');
+  if (normalized.startsWith('/')) {
+    return true;
+  }
   const segments = normalized.split('/');
   return segments.some((seg) => seg === '..' || seg === '.');
 }

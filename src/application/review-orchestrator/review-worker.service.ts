@@ -1,9 +1,11 @@
+import type { UniquePrTracker } from '../../adapters/persistence/dynamodb-operational-store.js';
 import type { QueueVisibilityAdapter } from '../../adapters/queue/sqs-visibility.adapter.js';
 import type { FairnessDecision } from '../../domain/policies/operational-controls.js';
 import { classifyWorkerFailure } from '../../domain/policies/retry-policy.js';
 import { ACTIVE_PROCESSING_STATES, isTerminalJobState } from '../../domain/review/state-machine.js';
 import type { ReviewJobState } from '../../domain/review/types.js';
 import { ReviewQueueMessageSchema } from '../../schemas/webhook.schema.js';
+import { ERROR_RETRY_CLASS, type ErrorCode } from '../../shared/errors.js';
 import type { Logger } from '../../shared/logger.js';
 import type { MetricsEmitter } from '../../shared/metrics.js';
 import type { BatchResponse } from '../webhook/outbox-dispatcher.service.js';
@@ -35,6 +37,7 @@ export interface ReviewWorkerServiceDeps {
   readonly staleLeaseMs?: number | undefined;
   readonly visibilityAdapter?: QueueVisibilityAdapter | undefined;
   readonly fairnessLimiter?: FairnessLimiterPort | undefined;
+  readonly uniquePrTracker?: UniquePrTracker | undefined;
   readonly metrics?: MetricsEmitter | undefined;
   readonly now?: (() => Date) | undefined;
 }
@@ -57,6 +60,7 @@ export class ReviewWorkerService {
   private readonly staleLeaseMs: number;
   private readonly visibilityAdapter: QueueVisibilityAdapter | undefined;
   private readonly fairnessLimiter: FairnessLimiterPort | undefined;
+  private readonly uniquePrTracker: UniquePrTracker | undefined;
   private readonly metrics: MetricsEmitter | undefined;
   private readonly now: () => Date;
 
@@ -69,6 +73,7 @@ export class ReviewWorkerService {
     this.staleLeaseMs = deps.staleLeaseMs ?? DEFAULT_STALE_LEASE_MS;
     this.visibilityAdapter = deps.visibilityAdapter;
     this.fairnessLimiter = deps.fairnessLimiter;
+    this.uniquePrTracker = deps.uniquePrTracker;
     this.metrics = deps.metrics;
     this.now = deps.now ?? (() => new Date());
   }
@@ -192,13 +197,30 @@ export class ReviewWorkerService {
     }
 
     if (isTerminalJobState(job.status)) {
+      // If a retryable failure hit maxAttempts before SQS redrive, keep signaling failure (0s delay)
+      // so SQS finishes moving the message into the DLQ instead of silently deleting it.
+      if (job.status === 'FAILED_PERMANENT' && job.attemptCount >= this.maxAttempts) {
+        const lastCode = job.lastErrorCode;
+        const retryClass =
+          lastCode !== undefined && lastCode in ERROR_RETRY_CLASS
+            ? ERROR_RETRY_CLASS[lastCode as ErrorCode]
+            : undefined;
+        if (
+          lastCode === 'TRANSIENT_INFRA_ERROR' ||
+          retryClass === 'retryable' ||
+          retryClass === 'delayed_retry'
+        ) {
+          await this.applyVisibilityDelay(record.receiptHandle, 0, log);
+          return true;
+        }
+      }
       log.info('Review job is already terminal; skipping', { job_status: job.status });
       return false;
     }
 
     const inactiveReason = await this.isTargetActive(message.installationId, message.repositoryId);
     if (inactiveReason !== null) {
-      if (job.status === 'QUEUED' || job.status === 'FAILED_RETRYABLE') {
+      if (!isTerminalJobState(job.status)) {
         await this.repository.transition({
           reviewId: message.reviewId,
           installationId: message.installationId,
@@ -220,7 +242,7 @@ export class ReviewWorkerService {
       effectivePubVersion,
     );
     if (existingPublication) {
-      if (job.status === 'FAILED_RETRYABLE' || job.status === 'PUBLISHING') {
+      if (!isTerminalJobState(job.status)) {
         await this.repository.transition({
           reviewId: message.reviewId,
           installationId: message.installationId,
@@ -236,7 +258,26 @@ export class ReviewWorkerService {
       return false;
     }
 
-    // Per-installation fairness limiter before claiming an execution slot.
+    // Confirm job is claimable BEFORE consuming installation fairness quota so duplicates don't burn budget.
+    const isStandardClaim = job.status === 'QUEUED' || job.status === 'FAILED_RETRYABLE';
+    const isStaleReclaim =
+      ACTIVE_PROCESSING_STATES.has(job.status) &&
+      this.repository.reclaimStaleJob !== undefined &&
+      job.attemptCount < this.maxAttempts &&
+      (() => {
+        const updatedMs = Date.parse(job.updatedAt);
+        const staleBeforeMs = this.now().getTime() - this.staleLeaseMs;
+        return Number.isFinite(updatedMs) && updatedMs <= staleBeforeMs;
+      })();
+
+    if (!isStandardClaim && !isStaleReclaim) {
+      log.info('Review job is currently owned by another active state or exhausted; skipping', {
+        job_status: job.status,
+        attempt_count: job.attemptCount,
+      });
+      return false;
+    }
+
     if (this.fairnessLimiter) {
       const fairness = await this.fairnessLimiter.checkAndRecord(
         message.installationId,
@@ -252,7 +293,7 @@ export class ReviewWorkerService {
     }
 
     let claimResult;
-    if (job.status === 'QUEUED' || job.status === 'FAILED_RETRYABLE') {
+    if (isStandardClaim) {
       claimResult = await this.repository.transition({
         reviewId: message.reviewId,
         installationId: message.installationId,
@@ -261,34 +302,25 @@ export class ReviewWorkerService {
         updatedAt: this.now().toISOString(),
         incrementAttempt: true,
       });
-    } else if (ACTIVE_PROCESSING_STATES.has(job.status) && this.repository.reclaimStaleJob) {
-      const updatedMs = Date.parse(job.updatedAt);
-      const staleBeforeMs = this.now().getTime() - this.staleLeaseMs;
-      if (Number.isFinite(updatedMs) && updatedMs <= staleBeforeMs) {
-        claimResult = await this.repository.reclaimStaleJob({
-          reviewId: message.reviewId,
-          installationId: message.installationId,
-          from: job.status,
-          staleBeforeIso: new Date(staleBeforeMs).toISOString(),
-          updatedAt: this.now().toISOString(),
-        });
-        if (claimResult.applied) {
-          log.warn('Reclaimed stale active review job after worker lease expired', {
-            previous_state: job.status,
-            previous_updated_at: job.updatedAt,
-          });
-        }
-      } else {
-        log.info('Review job is currently owned by another active state; skipping', {
-          job_status: job.status,
-        });
+    } else {
+      if (!this.repository.reclaimStaleJob) {
+        log.info('Stale job reclaim unavailable; acknowledging message');
         return false;
       }
-    } else {
-      log.info('Review job is currently owned by another active state; skipping', {
-        job_status: job.status,
+      const staleBeforeMs = this.now().getTime() - this.staleLeaseMs;
+      claimResult = await this.repository.reclaimStaleJob({
+        reviewId: message.reviewId,
+        installationId: message.installationId,
+        from: job.status,
+        staleBeforeIso: new Date(staleBeforeMs).toISOString(),
+        updatedAt: this.now().toISOString(),
       });
-      return false;
+      if (claimResult.applied) {
+        log.warn('Reclaimed stale active review job after worker lease expired', {
+          previous_state: job.status,
+          previous_updated_at: job.updatedAt,
+        });
+      }
     }
 
     if (!claimResult.applied) {
@@ -311,11 +343,18 @@ export class ReviewWorkerService {
       }
       knownCheckRunId = checkRunId;
       if (this.repository.recordCheckRunId) {
-        await this.repository.recordCheckRunId(
-          message.reviewId,
-          checkRunId,
-          this.now().toISOString(),
-        );
+        try {
+          await this.repository.recordCheckRunId(
+            message.reviewId,
+            checkRunId,
+            this.now().toISOString(),
+          );
+        } catch (recordErr) {
+          log.warn('Failed to persist checkRunId mid-publication; continuing', {
+            check_run_id: checkRunId,
+            error: recordErr,
+          });
+        }
       }
     };
 
@@ -365,6 +404,22 @@ export class ReviewWorkerService {
       fetchContextMs = Date.now() - fetchStart;
 
       if (contextResult.status === 'skipped') {
+        if (contextResult.reason === 'repository_disabled_by_config') {
+          await this.repository.transition({
+            reviewId: message.reviewId,
+            installationId: message.installationId,
+            from: currentState,
+            to: 'CANCELLED',
+            updatedAt: this.now().toISOString(),
+            lastErrorCode: 'INSTALLATION_INACTIVE',
+          });
+          this.metrics?.increment('ReviewJobCancelled', 1, { reason: contextResult.reason });
+          log.info('Cancelled review job because repository opted out via config', {
+            reason: contextResult.reason,
+            fetch_context_ms: fetchContextMs,
+          });
+          return false;
+        }
         if (this.pipeline.publishSkippedCheckRun) {
           try {
             const skippedCheck = await this.pipeline.publishSkippedCheckRun({
@@ -537,19 +592,47 @@ export class ReviewWorkerService {
       const totalMs = Date.now() - totalStartMs;
       const metricName =
         publishResult.outcome === 'PARTIAL' ? 'ReviewJobPartial' : 'ReviewJobCompleted';
-      this.metrics?.emit(
-        [
-          { name: metricName, value: 1, unit: 'Count' },
-          { name: 'RevisionJobCompleted', value: 1, unit: 'Count' },
-          { name: 'ReviewDurationMs', value: totalMs, unit: 'Milliseconds' },
-        ],
-        { outcome: publishResult.outcome },
-      );
+      const completionMetrics: Array<{
+        name: string;
+        value: number;
+        unit: 'Count' | 'Milliseconds';
+      }> = [
+        { name: metricName, value: 1, unit: 'Count' },
+        { name: 'RevisionJobCompleted', value: 1, unit: 'Count' },
+        { name: 'ReviewDurationMs', value: totalMs, unit: 'Milliseconds' },
+      ];
+
+      if (this.uniquePrTracker) {
+        try {
+          const isNewUnique = await this.uniquePrTracker.recordUniquePrReviewedIfAbsent({
+            installationId: message.installationId,
+            repositoryId: message.repositoryId,
+            pullNumber: message.pullNumber,
+            recordedAtMs: this.now().getTime(),
+          });
+          if (isNewUnique) {
+            completionMetrics.push({ name: 'UniquePrReviewed', value: 1, unit: 'Count' });
+          }
+        } catch (uniqueErr) {
+          log.warn('Failed to record UniquePrReviewed metric', { error: uniqueErr });
+        }
+      }
+
+      this.metrics?.emit(completionMetrics, { outcome: publishResult.outcome });
 
       log.info('Review job finished', {
         final_state: publishResult.outcome,
         attempt,
+        ...(analysisResult.promptVersion !== undefined
+          ? { prompt_version: analysisResult.promptVersion }
+          : {}),
         fetch_context_ms: fetchContextMs,
+        ...(analysisResult.scannerDurationMs !== undefined
+          ? { scanner_ms: analysisResult.scannerDurationMs }
+          : {}),
+        ...(analysisResult.aiDurationMs !== undefined
+          ? { ai_ms: analysisResult.aiDurationMs }
+          : {}),
         analyze_ms: analyzeMs,
         validate_ms: validateMs,
         publish_ms: publishMs,
@@ -582,13 +665,18 @@ export class ReviewWorkerService {
 
       if (decision.shouldRetry && decision.delaySeconds !== undefined) {
         await this.applyVisibilityDelay(record.receiptHandle, decision.delaySeconds, log);
+      } else if (decision.routeToDlq === true) {
+        await this.applyVisibilityDelay(record.receiptHandle, 0, log);
       }
 
       if (decision.errorCode === 'GITHUB_RATE_LIMITED') {
         this.metrics?.increment('GitHubRateLimited');
       } else if (decision.errorCode === 'AI_PROVIDER_RATE_LIMITED') {
         this.metrics?.increment('AiProviderRateLimited');
-      } else if (decision.errorCode === 'AI_PROVIDER_UNAVAILABLE') {
+      } else if (
+        decision.errorCode === 'AI_PROVIDER_UNAVAILABLE' ||
+        decision.errorCode === 'AI_OUTPUT_INVALID'
+      ) {
         this.metrics?.increment('AiProviderError');
       }
 

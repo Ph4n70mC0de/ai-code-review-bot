@@ -63,6 +63,9 @@ export type FetchContextResult =
 export interface AnalyzeResult {
   readonly candidateFindingsCount: number;
   readonly analysis: unknown;
+  readonly scannerDurationMs?: number | undefined;
+  readonly aiDurationMs?: number | undefined;
+  readonly promptVersion?: string | undefined;
 }
 
 export interface ValidateResult {

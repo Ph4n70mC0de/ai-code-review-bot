@@ -202,7 +202,18 @@ export class WebhookIngestionService {
     });
 
     if (data.action === 'closed') {
-      // Execute idempotent cancellation BEFORE recording delivery so transient DB failures can be redelivered.
+      // Deduplicate BEFORE mutating PR jobs so redelivering an old `closed` event cannot cancel a reopened PR.
+      if (this.repository.hasDelivery && (await this.repository.hasDelivery(ctx.deliveryId))) {
+        this.metrics?.increment('WebhookDuplicate');
+        prLog.info('Duplicate pull_request.closed delivery acknowledged');
+        return {
+          statusCode: 200,
+          outcome: 'duplicate',
+          correlationId: ctx.correlationId,
+          deliveryId: ctx.deliveryId,
+        };
+      }
+
       const cancelledCount = await this.repository.cancelPendingJobsForPullRequest({
         installationId: data.installation.id,
         repositoryId: data.repository.id,
@@ -291,6 +302,23 @@ export class WebhookIngestionService {
           correlationId: ctx.correlationId,
           deliveryId: ctx.deliveryId,
           reason: 'repository_disabled',
+        };
+      }
+    }
+
+    if (this.repository.isRepositoryConfigEnabled) {
+      const configEnabled = await this.repository.isRepositoryConfigEnabled(
+        data.installation.id,
+        data.repository.id,
+      );
+      if (!configEnabled) {
+        prLog.info('Ignored pull request opted out via RepositoryConfig');
+        return {
+          statusCode: 202,
+          outcome: 'ignored',
+          correlationId: ctx.correlationId,
+          deliveryId: ctx.deliveryId,
+          reason: 'repository_disabled_by_config',
         };
       }
     }
@@ -515,6 +543,17 @@ export class WebhookIngestionService {
       });
     }
 
+    // Deduplicate BEFORE mutating repository allowlists so redeliveries cannot clobber newer state.
+    if (this.repository.hasDelivery && (await this.repository.hasDelivery(ctx.deliveryId))) {
+      this.metrics?.increment('WebhookDuplicate');
+      return {
+        statusCode: 200,
+        outcome: 'duplicate',
+        correlationId: ctx.correlationId,
+        deliveryId: ctx.deliveryId,
+      };
+    }
+
     const data = parsed.data;
     const removedRepos = data.repositories_removed.map((r) => ({
       repositoryId: r.id,
@@ -626,6 +665,22 @@ export class WebhookIngestionService {
           correlationId: ctx.correlationId,
           deliveryId: ctx.deliveryId,
           reason: 'repository_disabled',
+        };
+      }
+    }
+
+    if (this.repository.isRepositoryConfigEnabled) {
+      const configEnabled = await this.repository.isRepositoryConfigEnabled(
+        data.installation.id,
+        data.repository.id,
+      );
+      if (!configEnabled) {
+        return {
+          statusCode: 202,
+          outcome: 'ignored',
+          correlationId: ctx.correlationId,
+          deliveryId: ctx.deliveryId,
+          reason: 'repository_disabled_by_config',
         };
       }
     }

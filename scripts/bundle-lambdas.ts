@@ -1,4 +1,4 @@
-import { mkdir } from 'node:fs/promises';
+import { copyFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as esbuild from 'esbuild';
@@ -59,13 +59,21 @@ export async function bundleAllLambdas(rootDir: string = process.cwd()): Promise
       platform: 'node',
       target: 'node22',
       format: 'esm',
-      sourcemap: true,
-      minify: false,
+      sourcemap: false,
+      minify: true,
       banner: {
         js: ESM_REQUIRE_BANNER,
       },
       logLevel: 'silent',
     });
+
+    // Package pinned local Semgrep rules directly alongside the review-worker Lambda bundle.
+    if (entry.name === 'review-worker') {
+      const rulesSrc = path.resolve(rootDir, 'resources', 'semgrep', 'rules.yml');
+      const rulesDest = path.resolve(path.dirname(absOut), 'resources', 'semgrep', 'rules.yml');
+      await mkdir(path.dirname(rulesDest), { recursive: true });
+      await copyFile(rulesSrc, rulesDest);
+    }
 
     outputs.push(absOut);
   }

@@ -16,6 +16,42 @@ export interface BudgetTrackerPort {
   isBudgetExceeded(nowMs?: number): boolean | Promise<boolean>;
 }
 
+export class AiProviderCircuitBreaker {
+  private readonly failureThreshold: number;
+  private readonly cooldownMs: number;
+  private consecutiveFailures = 0;
+  private openUntilMs = 0;
+
+  constructor(options: { readonly failureThreshold?: number; readonly cooldownMs?: number } = {}) {
+    this.failureThreshold = options.failureThreshold ?? 5;
+    this.cooldownMs = options.cooldownMs ?? 60_000;
+  }
+
+  isOpen(nowMs: number = Date.now()): boolean {
+    if (this.openUntilMs === 0) {
+      return false;
+    }
+    if (nowMs >= this.openUntilMs) {
+      this.openUntilMs = 0;
+      this.consecutiveFailures = 0;
+      return false;
+    }
+    return true;
+  }
+
+  recordSuccess(): void {
+    this.consecutiveFailures = 0;
+    this.openUntilMs = 0;
+  }
+
+  recordFailure(nowMs: number = Date.now()): void {
+    this.consecutiveFailures += 1;
+    if (this.consecutiveFailures >= this.failureThreshold) {
+      this.openUntilMs = nowMs + this.cooldownMs;
+    }
+  }
+}
+
 export interface AiReviewServiceOptions {
   readonly staticAnalyzer: StaticAnalyzer;
   readonly reviewProvider: ReviewProvider;
@@ -27,6 +63,7 @@ export interface AiReviewServiceOptions {
   readonly allowPartialFallbackOnAiFailure?: boolean | undefined;
   readonly aiAnalysisEnabled?: boolean | undefined;
   readonly budgetTracker?: BudgetTrackerPort | undefined;
+  readonly circuitBreaker?: AiProviderCircuitBreaker | undefined;
 }
 
 export interface ExecuteAiReviewInput {
@@ -87,6 +124,7 @@ export class AiReviewService {
   private readonly allowPartialFallbackOnAiFailure: boolean;
   private readonly aiAnalysisEnabled: boolean;
   private readonly budgetTracker: BudgetTrackerPort | undefined;
+  private readonly circuitBreaker: AiProviderCircuitBreaker;
 
   constructor(options: AiReviewServiceOptions) {
     this.staticAnalyzer = options.staticAnalyzer;
@@ -99,6 +137,7 @@ export class AiReviewService {
     this.allowPartialFallbackOnAiFailure = options.allowPartialFallbackOnAiFailure ?? true;
     this.aiAnalysisEnabled = options.aiAnalysisEnabled ?? true;
     this.budgetTracker = options.budgetTracker;
+    this.circuitBreaker = options.circuitBreaker ?? new AiProviderCircuitBreaker();
   }
 
   async execute(input: ExecuteAiReviewInput): Promise<ExecuteAiReviewResult> {
@@ -197,6 +236,34 @@ export class AiReviewService {
       };
     }
 
+    if (this.circuitBreaker.isOpen()) {
+      appendUniqueReason(partialReasons, 'ai_circuit_breaker_open');
+      this.logger?.warn('AI provider circuit breaker open; returning deterministic findings only', {
+        review_id: input.reviewId,
+        correlation_id: input.correlationId,
+        static_findings_count: staticResult.findings.length,
+      });
+
+      return {
+        status: 'partial',
+        aiStatus: 'failed',
+        promptVersion: promptDef.version,
+        summary:
+          'AI analysis temporarily paused by circuit breaker after repeated provider failures; deterministic static analysis findings were preserved.',
+        staticResult,
+        staticFindings: staticResult.findings,
+        aiFindings: [],
+        candidateFindings: staticResult.findings,
+        usage: null,
+        partialReasons,
+        truncatedFilePaths: [],
+        abstained: false,
+        abstentionReason: null,
+        scannerDurationMs,
+        aiDurationMs: 0,
+      };
+    }
+
     let builtPrompt;
     try {
       builtPrompt = buildReviewPrompt({
@@ -229,6 +296,8 @@ export class AiReviewService {
           truncatedFilePaths: [],
           abstained: false,
           abstentionReason: null,
+          scannerDurationMs,
+          aiDurationMs: 0,
         };
       }
       throw error;
@@ -251,6 +320,7 @@ export class AiReviewService {
       if (this.budgetTracker) {
         await this.budgetTracker.recordCost(aiResult.usage.estimatedCostUsd);
       }
+      this.circuitBreaker.recordSuccess();
 
       this.metrics?.emit(
         [
@@ -313,17 +383,20 @@ export class AiReviewService {
         aiDurationMs: aiResult.usage.durationMs,
       };
     } catch (error) {
-      if (isAppError(error) && error.code === 'AI_PROVIDER_RATE_LIMITED') {
-        throw error;
-      }
-
       if (
         isAppError(error) &&
-        error.code === 'AI_OUTPUT_INVALID' &&
         typeof error.metadata?.['estimatedCostUsd'] === 'number' &&
         this.budgetTracker
       ) {
         await this.budgetTracker.recordCost(error.metadata['estimatedCostUsd']);
+      }
+
+      if (isAppError(error) && error.code === 'AI_PROVIDER_RATE_LIMITED') {
+        throw error;
+      }
+
+      if (isAppError(error) && error.code === 'AI_PROVIDER_UNAVAILABLE') {
+        this.circuitBreaker.recordFailure();
       }
 
       if (

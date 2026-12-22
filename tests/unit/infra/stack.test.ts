@@ -356,6 +356,8 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
     expect(workerSerialized).toContain('sqs:ReceiveMessage');
     expect(workerSerialized).toContain('dynamodb:BatchGetItem');
     expect(workerSerialized).toContain('s3:GetObject');
+    expect(workerSerialized).not.toContain('dynamodb:Query');
+    expect(workerSerialized).not.toContain('dynamodb:ConditionCheckItem');
     expect(workerSerialized).not.toContain('dynamodb:Scan');
 
     // 5. Uninstall cleanup role: stream + GSI2 Query + Delete/Update/Put ONLY, NO Scan, NO Secrets Manager, NO S3
@@ -388,10 +390,11 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
     const template = synthesizeStack();
 
     const alarms = template.findResources('AWS::CloudWatch::Alarm');
-    expect(Object.keys(alarms).length).toBeGreaterThanOrEqual(16);
+    expect(Object.keys(alarms).length).toBeGreaterThanOrEqual(18);
     const serialized = JSON.stringify(alarms);
     expect(serialized).toContain('WebhookSignatureFailure');
     expect(serialized).toContain('AiEstimatedCostUsd');
+    expect(serialized).toContain('ReviewCompletionRate');
   });
 
   it('provisions a CloudWatch operational dashboard covering queue depth, latency, errors, and DLQs', () => {

@@ -60,6 +60,18 @@ describe('createUninstallCleanupHandler', () => {
             },
           },
         },
+        {
+          eventID: 'evt-5-already-deleted',
+          eventName: 'MODIFY',
+          dynamodb: {
+            OldImage: { status: { S: 'deleted' } },
+            NewImage: {
+              entityType: { S: 'INSTALLATION' },
+              installationId: { N: '303' },
+              status: { S: 'deleted' },
+            },
+          },
+        },
       ],
     });
 

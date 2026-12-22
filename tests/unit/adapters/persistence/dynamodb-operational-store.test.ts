@@ -51,7 +51,9 @@ describe('DynamoDbOperationalStore', () => {
     const send = vi
       .fn()
       .mockResolvedValueOnce({ Attributes: { count: 1 } })
-      .mockResolvedValueOnce({ Attributes: { count: 3 } });
+      .mockRejectedValueOnce(
+        Object.assign(new Error('condition failed'), { name: 'ConditionalCheckFailedException' }),
+      );
 
     const store = new DynamoDbOperationalStore({
       docClient: { send },
@@ -68,7 +70,8 @@ describe('DynamoDbOperationalStore', () => {
     const throttled = await store.checkAndRecord(101, nowMs);
     expect(throttled.allowed).toBe(false);
     if (!throttled.allowed) {
-      expect(throttled.retryAfterSeconds).toBe(45 * 60);
+      expect(throttled.retryAfterSeconds).toBeGreaterThanOrEqual(45 * 60);
+      expect(throttled.retryAfterSeconds).toBeLessThanOrEqual(60 * 60);
     }
   });
 
@@ -141,5 +144,49 @@ describe('DynamoDbOperationalStore', () => {
       totalTokens: 1200,
     });
     expect(typeof cmd.input.Item?.['ttl']).toBe('number');
+  });
+
+  it('retries UnprocessedKeys when summing rolling spend and tracks unique PRs per week', async () => {
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce({
+        Responses: { [tableName]: [{ spendMicroUsd: 400_000 }] },
+        UnprocessedKeys: {
+          [tableName]: { Keys: [{ pk: 'budget#global', sk: 'DAY#2026-12-21' }] },
+        },
+      })
+      .mockResolvedValueOnce({
+        Responses: { [tableName]: [{ spendMicroUsd: 300_000 }] },
+      })
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(
+        Object.assign(new Error('exists'), { name: 'ConditionalCheckFailedException' }),
+      );
+
+    const store = new DynamoDbOperationalStore({
+      docClient: { send },
+      tableName,
+      maxReviewsPerInstallationPerHour: 30,
+      maxWeeklyBudgetUsd: 150,
+    });
+
+    const nowMs = Date.parse('2026-12-22T12:00:00.000Z');
+    expect(await store.getRollingSpendUsd(nowMs)).toBe(0.7);
+    expect(
+      await store.recordUniquePrReviewedIfAbsent({
+        installationId: 10,
+        repositoryId: 20,
+        pullNumber: 5,
+        recordedAtMs: nowMs,
+      }),
+    ).toBe(true);
+    expect(
+      await store.recordUniquePrReviewedIfAbsent({
+        installationId: 10,
+        repositoryId: 20,
+        pullNumber: 5,
+        recordedAtMs: nowMs,
+      }),
+    ).toBe(false);
   });
 });

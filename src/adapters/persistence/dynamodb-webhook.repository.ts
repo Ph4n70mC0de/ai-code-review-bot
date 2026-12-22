@@ -80,6 +80,17 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
     return result.Item?.status ?? null;
   }
 
+  async hasDelivery(deliveryId: string): Promise<boolean> {
+    const result = (await this.docClient.send(
+      new GetCommand({
+        TableName: this.tableName,
+        Key: { pk: buildDeliveryKey(deliveryId), sk: 'DELIVERY' },
+      }),
+    )) as { Item?: Record<string, unknown> | undefined };
+
+    return result.Item !== undefined;
+  }
+
   async isRepositoryEnabled(installationId: number, repositoryId: number): Promise<boolean> {
     const result = (await this.docClient.send(
       new GetCommand({
@@ -92,6 +103,23 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
       return true;
     }
     return result.Item.enabled;
+  }
+
+  async isRepositoryConfigEnabled(installationId: number, repositoryId: number): Promise<boolean> {
+    const result = (await this.docClient.send(
+      new GetCommand({
+        TableName: this.tableName,
+        Key: {
+          pk: `repo-config#${String(installationId)}#${String(repositoryId)}`,
+          sk: 'CONFIG',
+        },
+      }),
+    )) as { Item?: { config?: { enabled?: boolean | undefined } | undefined } | undefined };
+
+    if (typeof result.Item?.config?.enabled === 'boolean') {
+      return result.Item.config.enabled;
+    }
+    return true;
   }
 
   async getJobStatus(reviewId: string): Promise<string | null> {
@@ -222,6 +250,20 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
       },
     ];
 
+    // Deduplicate and persist initialRepositories BEFORE committing DELIVERY so a transient failure
+    // on repo #N allows GitHub redelivery to complete instead of hitting 200 duplicate.
+    if (input.initialRepositories && input.initialRepositories.length > 0) {
+      if (await this.hasDelivery(input.deliveryId)) {
+        return 'duplicate';
+      }
+      await this.updateInstallationRepositories({
+        installationId: input.installation.installationId,
+        added: input.initialRepositories,
+        removed: [],
+        updatedAt: input.installation.updatedAt,
+      });
+    }
+
     try {
       await this.docClient.send(
         new TransactWriteCommand({
@@ -235,15 +277,6 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
       throw error;
     }
 
-    if (input.initialRepositories && input.initialRepositories.length > 0) {
-      await this.updateInstallationRepositories({
-        installationId: input.installation.installationId,
-        added: input.initialRepositories,
-        removed: [],
-        updatedAt: input.installation.updatedAt,
-      });
-    }
-
     return 'recorded';
   }
 
@@ -251,44 +284,64 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
     const gsi2pk = buildInstallationItemsGsiKey(input.installationId);
     for (const repo of input.added) {
       const pk = buildRepositoryInstallationKey(input.installationId, repo.repositoryId);
-      await this.docClient.send(
-        new PutCommand({
-          TableName: this.tableName,
-          Item: {
-            pk,
-            sk: 'METADATA',
-            entityType: 'REPOSITORY_INSTALLATION',
-            installationId: input.installationId,
-            repositoryId: repo.repositoryId,
-            fullName: repo.fullName,
-            enabled: true,
-            updatedAt: input.updatedAt,
-            gsi2pk,
-            gsi2sk: `REPO#${String(repo.repositoryId)}`,
-          },
-        }),
-      );
+      try {
+        await this.docClient.send(
+          new PutCommand({
+            TableName: this.tableName,
+            Item: {
+              pk,
+              sk: 'METADATA',
+              entityType: 'REPOSITORY_INSTALLATION',
+              installationId: input.installationId,
+              repositoryId: repo.repositoryId,
+              fullName: repo.fullName,
+              enabled: true,
+              updatedAt: input.updatedAt,
+              gsi2pk,
+              gsi2sk: `REPO#${String(repo.repositoryId)}`,
+            },
+            ConditionExpression: 'attribute_not_exists(updatedAt) OR updatedAt <= :updatedAt',
+            ExpressionAttributeValues: {
+              ':updatedAt': input.updatedAt,
+            },
+          }),
+        );
+      } catch (error) {
+        if (!isConditionalFailure(error)) {
+          throw error;
+        }
+      }
     }
 
     for (const repo of input.removed) {
       const pk = buildRepositoryInstallationKey(input.installationId, repo.repositoryId);
-      await this.docClient.send(
-        new PutCommand({
-          TableName: this.tableName,
-          Item: {
-            pk,
-            sk: 'METADATA',
-            entityType: 'REPOSITORY_INSTALLATION',
-            installationId: input.installationId,
-            repositoryId: repo.repositoryId,
-            fullName: repo.fullName,
-            enabled: false,
-            updatedAt: input.updatedAt,
-            gsi2pk,
-            gsi2sk: `REPO#${String(repo.repositoryId)}`,
-          },
-        }),
-      );
+      try {
+        await this.docClient.send(
+          new PutCommand({
+            TableName: this.tableName,
+            Item: {
+              pk,
+              sk: 'METADATA',
+              entityType: 'REPOSITORY_INSTALLATION',
+              installationId: input.installationId,
+              repositoryId: repo.repositoryId,
+              fullName: repo.fullName,
+              enabled: false,
+              updatedAt: input.updatedAt,
+              gsi2pk,
+              gsi2sk: `REPO#${String(repo.repositoryId)}`,
+            },
+            ConditionExpression: 'attribute_not_exists(updatedAt) OR updatedAt <= :updatedAt',
+            ExpressionAttributeValues: {
+              ':updatedAt': input.updatedAt,
+            },
+          }),
+        );
+      } catch (error) {
+        if (!isConditionalFailure(error)) {
+          throw error;
+        }
+      }
     }
   }
 
@@ -708,6 +761,13 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
     for (const raw of result.Items ?? []) {
       const parsedMessage = ReviewQueueMessageSchema.safeParse(raw.payload);
       if (!parsedMessage.success || !raw.outboxId || !raw.createdAt) {
+        if (raw.outboxId) {
+          await this.markDeadLettered(
+            raw.outboxId,
+            new Date().toISOString(),
+            'malformed_outbox_payload',
+          );
+        }
         continue;
       }
       items.push({

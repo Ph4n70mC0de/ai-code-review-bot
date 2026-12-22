@@ -308,4 +308,46 @@ describe('OctokitGitHubClient contract tests against GitHub REST fixtures', () =
     expect(invalidate).toHaveBeenCalledWith(10);
     expect(getToken).toHaveBeenCalledTimes(2);
   });
+
+  it('returns null for 403 too_large file content and maps token-minting HTTP 429 errors cleanly', async () => {
+    const tooLargeClient = makeClient({
+      repos: {
+        getContent: vi.fn().mockRejectedValue({
+          status: 403,
+          message: 'This API returns blobs up to 1 MB in size. The requested blob is too large.',
+          response: { data: { errors: [{ code: 'too_large' }] } },
+        }),
+      },
+    }).client;
+    expect(
+      await tooLargeClient.getFileContent({
+        installationId: 10,
+        owner: 'Ph4n70mC0de',
+        repo: 'demo',
+        path: 'src/huge.ts',
+        ref: 'head999888777',
+      }),
+    ).toBeNull();
+
+    const rateLimitedTokenClient = new OctokitGitHubClient({
+      tokenProvider: {
+        getToken: vi.fn().mockRejectedValue({
+          status: 429,
+          message: 'Too Many Requests',
+          response: { headers: { 'retry-after': '12' } },
+        }),
+      },
+    });
+    await expect(
+      rateLimitedTokenClient.getPullRequest({
+        installationId: 10,
+        owner: 'Ph4n70mC0de',
+        repo: 'demo',
+        pullNumber: 42,
+      }),
+    ).rejects.toMatchObject({
+      code: 'GITHUB_RATE_LIMITED',
+      retryAfterSeconds: 12,
+    } satisfies Partial<AppError>);
+  });
 });
