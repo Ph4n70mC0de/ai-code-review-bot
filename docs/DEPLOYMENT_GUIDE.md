@@ -52,7 +52,7 @@ The CDK app in `infra/app.ts` resolves stack configuration from `-c env=<environ
 
 ## 3. GitHub Actions OIDC Federation Setup
 
-`.github/workflows/deploy.yml` authenticates to AWS with **short-lived GitHub OIDC tokens** (`aws-actions/configure-aws-credentials@v4`) rather than long-lived IAM access keys.
+`.github/workflows/deploy.yml` authenticates to AWS with **short-lived GitHub OIDC tokens** (`aws-actions/configure-aws-credentials@v5`) rather than long-lived IAM access keys.
 
 1. In AWS IAM, ensure an **OIDC Identity Provider** exists for `https://token.actions.githubusercontent.com` with audience `sts.amazonaws.com`.
 2. Create an IAM role for GitHub Actions deployments (separately scoped per environment or stack prefix) with a trust policy restricting `sub` to your repository and environment/branch:
@@ -171,13 +171,17 @@ Configure **GitHub Environments** (`staging` and `production`) under **Settings 
    - Secret `PROD_WEBHOOK_SECRET`: Must match the `GithubWebhookSecret` value in `AiCodeReviewBot-production`.
    - Variable `AWS_REGION`: Target AWS region (defaults to `us-east-1` if omitted).
 
+Configure this **Repository variable** under **Settings -> Secrets and variables -> Actions -> Variables**:
+
+- `ENABLE_AUTO_DEPLOY_STAGING`: Set to `true` to enable automatic staging deploys on pushes to `main` (it must be a **Repository** variable rather than an environment variable because GitHub evaluates the job-level `if:` condition before loading the `staging` environment).
+
 ---
 
 ## 7. Deployment Flows
 
 ### Automated CD (`.github/workflows/deploy.yml`)
 
-- **Staging:** Pushes to `main` run the `verify` job (`format:check`, `lint`, `typecheck`, `test`, `release:check`, `build`, `cdk:synth`), then deploy `AiCodeReviewBot-staging`, execute `npm run smoke:endpoint`, and run the live endpoint check (`E2E_LIVE=true npm run test:e2e`).
+- **Staging:** Pushes to `main` always run the `verify` job (`format:check`, `lint`, `typecheck`, `test`, `release:check`, `build`, `cdk:synth`). `deploy-staging` runs automatically on push only when repository variable `ENABLE_AUTO_DEPLOY_STAGING` is set to `true` (otherwise it skips cleanly on push and can be triggered manually via **Actions -> Deploy -> Run workflow** with `target_env = staging`). When it runs, it deploys `AiCodeReviewBot-staging`, executes `npm run smoke:endpoint`, and runs the live endpoint check (`E2E_LIVE=true npm run test:e2e`).
 - **Production:** Trigger manually via **Actions -> Deploy -> Run workflow** with `target_env = production`. Once an authorized reviewer approves the `production` environment gate, the workflow deploys `AiCodeReviewBot-production` and runs `npm run smoke:endpoint`.
 
 ### Manual CDK Deployment

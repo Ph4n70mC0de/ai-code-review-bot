@@ -44,7 +44,7 @@ jobs:
   deploy-staging:
     name: Deploy Staging
     needs: verify
-    if: github.event_name == 'push' || inputs.target_env == 'staging'
+    if: (github.event_name == 'push' && vars.ENABLE_AUTO_DEPLOY_STAGING == 'true') || (github.event_name == 'workflow_dispatch' && inputs.target_env == 'staging')
     runs-on: ubuntu-latest
     environment: staging
     permissions:
@@ -58,6 +58,14 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - name: Validate AWS OIDC deploy configuration
+        env:
+          AWS_DEPLOY_ROLE_ARN: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        run: |
+          if [ -z "$AWS_DEPLOY_ROLE_ARN" ]; then
+            echo "::error::Missing required GitHub Environment secret AWS_DEPLOY_ROLE_ARN. Configure AWS OIDC per docs/DEPLOYMENT_GUIDE.md." >&2
+            exit 1
+          fi
       - name: Configure AWS credentials via GitHub OIDC
         uses: aws-actions/configure-aws-credentials@v5
         with:
@@ -99,6 +107,14 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - name: Validate AWS OIDC deploy configuration
+        env:
+          AWS_DEPLOY_ROLE_ARN: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        run: |
+          if [ -z "$AWS_DEPLOY_ROLE_ARN" ]; then
+            echo "::error::Missing required GitHub Environment secret AWS_DEPLOY_ROLE_ARN. Configure AWS OIDC per docs/DEPLOYMENT_GUIDE.md." >&2
+            exit 1
+          fi
       - name: Configure AWS credentials via GitHub OIDC
         uses: aws-actions/configure-aws-credentials@v5
         with:
