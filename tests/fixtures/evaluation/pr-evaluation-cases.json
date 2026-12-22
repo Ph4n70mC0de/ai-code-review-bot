@@ -266,6 +266,184 @@
         "outputTokens": 80,
         "durationMs": 310
       }
+    },
+    {
+      "id": "js-null-deref-08",
+      "description": "JavaScript correctness defect: dereferencing nullable profile before null check",
+      "title": "Format user greeting header",
+      "body": "Displays active user greeting.",
+      "files": [
+        {
+          "path": "src/ui/greeting.js",
+          "language": "javascript",
+          "addedLines": [
+            "export function formatGreeting(user) {",
+            "  const upper = user.profile.displayName.toUpperCase();",
+            "  if (!user.profile) {",
+            "    return 'Hello, guest';",
+            "  }",
+            "  return `Hello, ${upper}`;",
+            "}"
+          ]
+        }
+      ],
+      "expectedFindings": [
+        {
+          "path": "src/ui/greeting.js",
+          "lineStart": 2,
+          "lineEnd": 3,
+          "category": "correctness",
+          "severity": "medium",
+          "cweId": null
+        }
+      ],
+      "simulatedAiResponse": {
+        "schema_version": "1.0",
+        "summary": "Detected null dereference on line 2 before the guard on line 3.",
+        "abstained": false,
+        "abstention_reason": null,
+        "findings": [
+          {
+            "category": "correctness",
+            "severity": "medium",
+            "confidence": 0.92,
+            "title": "Check user.profile before reading displayName",
+            "path": "src/ui/greeting.js",
+            "line_start": 2,
+            "line_end": 3,
+            "side": "RIGHT",
+            "evidence": "user.profile.displayName.toUpperCase()",
+            "problem": "user.profile.displayName is read before the if (!user.profile) guard runs.",
+            "impact": "Throws a TypeError at runtime whenever profile is null or undefined.",
+            "recommendation": "Move the if (!user.profile) guard above the displayName access.",
+            "code_example": "if (!user?.profile?.displayName) return 'Hello, guest';",
+            "cwe_id": null,
+            "owasp_reference": null,
+            "resource_ids": [],
+            "requires_human_confirmation": true
+          }
+        ],
+        "inputTokens": 460,
+        "outputTokens": 150,
+        "durationMs": 330
+      }
+    },
+    {
+      "id": "ts-unhandled-rejection-09",
+      "description": "TypeScript reliability defect: unhandled async rejection in fire-and-forget flush",
+      "title": "Add background metrics flush",
+      "body": "Flushes buffered metrics asynchronously.",
+      "files": [
+        {
+          "path": "src/telemetry/flush.ts",
+          "language": "typescript",
+          "addedLines": [
+            "export function triggerFlush(client: { send: () => Promise<void> }): void {",
+            "  client.send();",
+            "}"
+          ]
+        }
+      ],
+      "expectedFindings": [
+        {
+          "path": "src/telemetry/flush.ts",
+          "lineStart": 2,
+          "lineEnd": 2,
+          "category": "reliability",
+          "severity": "medium",
+          "cweId": null
+        }
+      ],
+      "simulatedAiResponse": {
+        "schema_version": "1.0",
+        "summary": "Detected unhandled promise rejection from unawaited client.send().",
+        "abstained": false,
+        "abstention_reason": null,
+        "findings": [
+          {
+            "category": "reliability",
+            "severity": "medium",
+            "confidence": 0.91,
+            "title": "Handle rejection from fire-and-forget client.send()",
+            "path": "src/telemetry/flush.ts",
+            "line_start": 2,
+            "line_end": 2,
+            "side": "RIGHT",
+            "evidence": "client.send();",
+            "problem": "The Promise returned by client.send() is neither awaited nor attached to a .catch() handler.",
+            "impact": "A transient telemetry failure can trigger an unhandledRejection crash in Node.js.",
+            "recommendation": "Return the promise or attach a .catch() handler that logs the failure safely.",
+            "code_example": "void client.send().catch(() => undefined);",
+            "cwe_id": null,
+            "owasp_reference": null,
+            "resource_ids": [],
+            "requires_human_confirmation": true
+          }
+        ],
+        "inputTokens": 420,
+        "outputTokens": 140,
+        "durationMs": 300
+      }
+    },
+    {
+      "id": "py-n-plus-one-10",
+      "description": "Python performance defect: N+1 database query inside loop",
+      "title": "Load order summaries with customer names",
+      "body": "Enriches each order with customer record.",
+      "files": [
+        {
+          "path": "app/services/orders.py",
+          "language": "python",
+          "addedLines": [
+            "def load_order_summaries(orders, db):",
+            "    summaries = []",
+            "    for order in orders:",
+            "        customer = db.fetch_customer(order.customer_id)",
+            "        summaries.append((order.id, customer.name))",
+            "    return summaries"
+          ]
+        }
+      ],
+      "expectedFindings": [
+        {
+          "path": "app/services/orders.py",
+          "lineStart": 3,
+          "lineEnd": 4,
+          "category": "performance",
+          "severity": "medium",
+          "cweId": null
+        }
+      ],
+      "simulatedAiResponse": {
+        "schema_version": "1.0",
+        "summary": "Detected N+1 query pattern calling db.fetch_customer inside the orders loop.",
+        "abstained": false,
+        "abstention_reason": null,
+        "findings": [
+          {
+            "category": "performance",
+            "severity": "medium",
+            "confidence": 0.91,
+            "title": "Batch customer lookups outside the orders loop",
+            "path": "app/services/orders.py",
+            "line_start": 3,
+            "line_end": 4,
+            "side": "RIGHT",
+            "evidence": "customer = db.fetch_customer(order.customer_id)",
+            "problem": "db.fetch_customer() executes once per order inside the loop (N+1 queries).",
+            "impact": "Latency scales linearly with order count and adds unnecessary database load.",
+            "recommendation": "Collect unique customer_ids and fetch them in one batched query before looping.",
+            "code_example": null,
+            "cwe_id": null,
+            "owasp_reference": null,
+            "resource_ids": [],
+            "requires_human_confirmation": true
+          }
+        ],
+        "inputTokens": 490,
+        "outputTokens": 155,
+        "durationMs": 350
+      }
     }
   ]
 }

@@ -129,7 +129,7 @@ function getTargetLineSnippet(
   const matchedLines: string[] = [];
   for (const hunk of file.parsedDiff.hunks) {
     for (const line of hunk.lines) {
-      const lineNum = side === 'LEFT' ? line.oldLine : line.newLine;
+      const lineNum = side === 'LEFT' ? line.oldLineNumber : line.newLineNumber;
       if (lineNum !== null && lineNum >= lineStart - 1 && lineNum <= lineEnd + 1) {
         matchedLines.push(line.content);
       }

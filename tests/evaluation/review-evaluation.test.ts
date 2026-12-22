@@ -181,7 +181,7 @@ describe('AI review evaluation benchmark (deterministic CI gate)', () => {
 
     const metrics = computeEvaluationMetrics(results);
 
-    expect(metrics.totalCases).toBe(7);
+    expect(metrics.totalCases).toBe(10);
     expect(metrics.precision).toBeGreaterThanOrEqual(0.85);
     expect(metrics.recall).toBeGreaterThanOrEqual(0.85);
     expect(metrics.falsePositiveRate).toBeLessThanOrEqual(0.15);

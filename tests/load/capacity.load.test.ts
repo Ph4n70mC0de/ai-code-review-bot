@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { describe, expect, it, vi } from 'vitest';
 import { OpenAIReviewProvider } from '../../src/adapters/ai/openai-review.provider.js';
@@ -17,7 +18,11 @@ import type {
 } from '../../src/application/review-orchestrator/ports.js';
 import { PrContextService } from '../../src/application/review-orchestrator/pr-context.service.js';
 import { ReviewWorkerService } from '../../src/application/review-orchestrator/review-worker.service.js';
-import type { ReviewQueueMessage } from '../../src/application/webhook/ports.js';
+import type {
+  ReviewQueueMessage,
+  WebhookIngestionRepository,
+} from '../../src/application/webhook/ports.js';
+import { WebhookIngestionService } from '../../src/application/webhook/webhook-ingestion.service.js';
 import type { InstallationStatus } from '../../src/domain/installation/types.js';
 import {
   CostBudgetTracker,
@@ -203,21 +208,25 @@ describe('Capacity, burst, and emergency kill-switch verification (Section 16.7 
       const isPython = i % 3 === 0;
       const hasStaticFinding = i % 5 === 0;
 
-      const changedFiles: ChangedFileRecord[] = [
-        {
-          filename: isPython ? `app/mod_${String(i)}.py` : `src/mod_${String(i)}.ts`,
-          status: 'modified',
-          additions: 2,
-          deletions: 0,
-          patch: isPython
-            ? hasStaticFinding
-              ? `@@ -1,1 +1,2 @@\n def run(cmd):\n+    subprocess.run(cmd, shell=True)`
-              : `@@ -1,1 +1,2 @@\n def safe_add(a, b):\n+    return a + b`
-            : hasStaticFinding
-              ? `@@ -1,1 +1,2 @@\n export function run(code: string) {\n+  return eval(code);\n }`
-              : `@@ -1,1 +1,2 @@\n export const ok = (n: number) => {\n+  return n * 2;\n };`,
-        },
-      ];
+      const isMediumPr = i % 7 === 0;
+      const isLargePr = i % 19 === 0;
+      const fileCount = isLargePr ? 6 : isMediumPr ? 3 : 1;
+
+      const changedFiles: ChangedFileRecord[] = Array.from({ length: fileCount }, (_, fIdx) => ({
+        filename: isPython
+          ? `app/mod_${String(i)}_${String(fIdx)}.py`
+          : `src/mod_${String(i)}_${String(fIdx)}.ts`,
+        status: 'modified',
+        additions: 2,
+        deletions: 0,
+        patch: isPython
+          ? hasStaticFinding && fIdx === 0
+            ? `@@ -1,1 +1,2 @@\n def run(cmd):\n+    subprocess.run(cmd, shell=True)`
+            : `@@ -1,1 +1,2 @@\n def safe_add(a, b):\n+    return a + b`
+          : hasStaticFinding && fIdx === 0
+            ? `@@ -1,1 +1,2 @@\n export function run(code: string) {\n+  return eval(code);\n }`
+            : `@@ -1,1 +1,2 @@\n export const ok = (n: number) => {\n+  return n * 2;\n };`,
+      }));
 
       const message = buildMessageForCase({
         installationId,
@@ -360,6 +369,7 @@ describe('Capacity, burst, and emergency kill-switch verification (Section 16.7 
       logger,
     });
 
+    const usageCostByReviewId = new Map<string, number>();
     const worker = new ReviewWorkerService({
       repository,
       pipeline: new DefaultReviewPipeline({
@@ -376,13 +386,18 @@ describe('Capacity, burst, and emergency kill-switch verification (Section 16.7 
           logger,
         }),
         publisher: new GitHubReviewPublisher({ githubClient: fakeGitHub, logger }),
+        usageRecorder: {
+          recordReviewUsage: (u) => {
+            usageCostByReviewId.set(u.reviewId, u.usage.estimatedCostUsd);
+            return Promise.resolve();
+          },
+        },
       }),
       logger,
       now: () => new Date('2026-12-16T04:00:00.000Z'),
     });
 
     const recorded: SimulatedPrJobRecord[] = [];
-    const perCallEstimatedCost = 0.000276;
 
     const processItem = async (item: SimulatedWorkloadItem): Promise<void> => {
       const start = performance.now();
@@ -400,7 +415,8 @@ describe('Capacity, burst, and emergency kill-switch verification (Section 16.7 
         headSha: item.message.headSha,
         outcome: stored?.status ?? 'FAILED_PERMANENT',
         latencyMs,
-        estimatedCostUsd: stored?.status === 'SKIPPED' ? 0 : perCallEstimatedCost,
+        estimatedCostUsd:
+          stored?.status === 'SKIPPED' ? 0 : (usageCostByReviewId.get(item.message.reviewId) ?? 0),
         isDuplicateDelivery: item.isDuplicateDelivery,
       });
     };
@@ -435,10 +451,64 @@ describe('Capacity, burst, and emergency kill-switch verification (Section 16.7 
     expect(checkRunWrites).toHaveLength(555);
   });
 
-  it('absorbs a 50-PR burst with per-installation fairness limiting so noisy tenants do not starve normal installations', async () => {
-    const limiter = new InstallationFairnessLimiter({
-      maxPerWindow: 20,
-      windowMs: 60 * 60 * 1000,
+  it('absorbs a 50-PR burst through webhook ingestion and ReviewWorkerService with per-installation fairness limiting', async () => {
+    const logger = createLogger({ level: 'error', sink: () => undefined });
+    const webhookSecret = 'burst-test-secret-0123456789';
+    const workerRepo = new LoadTestRepository();
+    const enqueuedMessages: ReviewQueueMessage[] = [];
+    const deliveredIds = new Set<string>();
+
+    const webhookRepo: WebhookIngestionRepository = {
+      getInstallationStatus: () => Promise.resolve('active'),
+      upsertInstallation: () => Promise.resolve(),
+      updateInstallationRepositories: () => Promise.resolve(),
+      recordDeliveryOnly: (inp) => {
+        if (deliveredIds.has(inp.deliveryId)) {
+          return Promise.resolve('duplicate');
+        }
+        deliveredIds.add(inp.deliveryId);
+        return Promise.resolve('recorded');
+      },
+      recordDeliveryAndEnqueueReview: (inp) => {
+        if (deliveredIds.has(inp.deliveryId) || workerRepo.jobs.has(inp.reviewId)) {
+          return Promise.resolve({
+            status: 'duplicate',
+            reviewId: inp.reviewId,
+            outboxId: inp.outboxId,
+          });
+        }
+        deliveredIds.add(inp.deliveryId);
+        const msg: ReviewQueueMessage = {
+          reviewId: inp.reviewId,
+          outboxId: inp.outboxId,
+          deliveryId: inp.deliveryId,
+          correlationId: inp.correlationId,
+          installationId: inp.installationId,
+          repositoryId: inp.repositoryId,
+          repositoryFullName: inp.repositoryFullName,
+          pullNumber: inp.pullNumber,
+          headSha: inp.headSha,
+          baseSha: inp.baseSha,
+          reviewProfileVersion: inp.reviewProfileVersion,
+          enqueuedAt: inp.receivedAt,
+        };
+        workerRepo.seed(msg);
+        enqueuedMessages.push(msg);
+        return Promise.resolve({
+          status: 'created',
+          reviewId: inp.reviewId,
+          outboxId: inp.outboxId,
+        });
+      },
+      cancelPendingJobsForPullRequest: () => Promise.resolve(0),
+    };
+
+    const ingestion = new WebhookIngestionService({
+      secretProvider: { getWebhookSecret: () => Promise.resolve(webhookSecret) },
+      repository: webhookRepo,
+      reviewProfileVersion: '1.0.0',
+      logger,
+      now: () => new Date('2026-12-16T04:00:00.000Z'),
     });
 
     const burstEvents = [
@@ -446,30 +516,157 @@ describe('Capacity, burst, and emergency kill-switch verification (Section 16.7 
       ...Array.from({ length: 15 }, (_, idx) => ({ installationId: 100 + idx, pullNumber: 1 })),
     ];
 
+    const webhookLatencies: number[] = [];
+    for (let i = 0; i < burstEvents.length; i += 1) {
+      const event = burstEvents[i];
+      if (!event) {
+        continue;
+      }
+      const body = JSON.stringify({
+        action: 'opened',
+        number: event.pullNumber,
+        installation: { id: event.installationId },
+        repository: {
+          id: event.installationId * 10,
+          full_name: `org-${String(event.installationId)}/repo`,
+        },
+        pull_request: {
+          number: event.pullNumber,
+          draft: false,
+          head: { sha: makeHexSha(50_000 + i), ref: 'feat/burst' },
+          base: { sha: makeHexSha(60_000 + i), ref: 'main' },
+        },
+      });
+      const sig = `sha256=${createHmac('sha256', webhookSecret).update(body).digest('hex')}`;
+      const start = performance.now();
+      const res = await ingestion.ingest({
+        body,
+        isBase64Encoded: false,
+        headers: {
+          'x-github-event': 'pull_request',
+          'x-github-delivery': `burst-del-${String(i)}`,
+          'x-hub-signature-256': sig,
+        },
+      });
+      webhookLatencies.push(performance.now() - start);
+      expect(res.statusCode).toBe(202);
+    }
+
+    webhookLatencies.sort((a, b) => a - b);
+    const webhookP95 = webhookLatencies[Math.ceil(webhookLatencies.length * 0.95) - 1] ?? 0;
+    expect(webhookP95).toBeLessThan(2000);
+    expect(enqueuedMessages).toHaveLength(50);
+
+    const limiter = new InstallationFairnessLimiter({
+      maxPerWindow: 20,
+      windowMs: 60 * 60 * 1000,
+    });
+    const fakeHeadByReview = new Map(enqueuedMessages.map((m) => [m.reviewId, m.headSha]));
+    const worker = new ReviewWorkerService({
+      repository: workerRepo,
+      fairnessLimiter: limiter,
+      pipeline: {
+        checkPrFreshness: (m) =>
+          Promise.resolve({
+            fresh: true,
+            currentHeadSha: fakeHeadByReview.get(m.reviewId) ?? m.headSha,
+          }),
+        fetchContext: () => Promise.resolve({ status: 'ready', context: {} }),
+        analyze: () => Promise.resolve({ candidateFindingsCount: 0, analysis: {} }),
+        validate: () =>
+          Promise.resolve({
+            validFindingsCount: 0,
+            outcome: 'COMPLETED_NO_FINDINGS',
+            validatedResult: {},
+          }),
+        publish: () => Promise.resolve({ outcome: 'COMPLETED_NO_FINDINGS', checkRunId: 1 }),
+      },
+      logger,
+      now: () => new Date('2026-12-16T04:00:00.000Z'),
+    });
+
     let noisyCompleted = 0;
     let noisyThrottled = 0;
     let normalCompleted = 0;
-    let nowMs = 1_000_000;
 
-    await runWithConcurrencyLimit(burstEvents, 10, (event) => {
-      nowMs += 100;
-      const decision = limiter.checkAndRecord(event.installationId, nowMs);
-      if (decision.allowed) {
-        if (event.installationId === 9001) {
-          noisyCompleted += 1;
-        } else {
-          normalCompleted += 1;
-        }
-      } else {
+    await runWithConcurrencyLimit(enqueuedMessages, 10, async (msg) => {
+      const res = await worker.processBatch({
+        Records: [
+          {
+            messageId: msg.deliveryId,
+            body: JSON.stringify(msg),
+            attributes: { ApproximateReceiveCount: '1' },
+          },
+        ],
+      });
+      if (res.batchItemFailures.length > 0) {
         noisyThrottled += 1;
+      } else if (msg.installationId === 9001) {
+        noisyCompleted += 1;
+      } else {
+        normalCompleted += 1;
       }
-      return Promise.resolve();
     });
 
-    expect(burstEvents).toHaveLength(50);
     expect(normalCompleted).toBe(15);
     expect(noisyCompleted).toBe(20);
     expect(noisyThrottled).toBe(15);
+  });
+
+  it('maintains bounded memory growth and zero DLQ accumulation over a sustained multi-wave soak', async () => {
+    const logger = createLogger({ level: 'error', sink: () => undefined });
+    const repo = new LoadTestRepository();
+    const waveSize = 40;
+    const waves = 4;
+    const startHeapMb = process.memoryUsage().heapUsed / (1024 * 1024);
+
+    const worker = new ReviewWorkerService({
+      repository: repo,
+      pipeline: {
+        checkPrFreshness: (m) => Promise.resolve({ fresh: true, currentHeadSha: m.headSha }),
+        fetchContext: () => Promise.resolve({ status: 'ready', context: {} }),
+        analyze: () => Promise.resolve({ candidateFindingsCount: 0, analysis: {} }),
+        validate: () =>
+          Promise.resolve({
+            validFindingsCount: 0,
+            outcome: 'COMPLETED_NO_FINDINGS',
+            validatedResult: {},
+          }),
+        publish: () => Promise.resolve({ outcome: 'COMPLETED_NO_FINDINGS', checkRunId: 99 }),
+      },
+      logger,
+      now: () => new Date('2026-12-16T05:00:00.000Z'),
+    });
+
+    for (let wave = 0; wave < waves; wave += 1) {
+      const waveMessages: ReviewQueueMessage[] = [];
+      for (let i = 0; i < waveSize; i += 1) {
+        const idx = 70_000 + wave * waveSize + i;
+        const msg = buildMessageForCase({
+          installationId: 500 + (i % 5),
+          repositoryId: 5000 + (i % 5),
+          pullNumber: idx,
+          headSha: makeHexSha(idx),
+          deliverySuffix: `soak-${String(wave)}-${String(i)}`,
+        });
+        repo.seed(msg);
+        waveMessages.push(msg);
+      }
+
+      await runWithConcurrencyLimit(waveMessages, 10, async (msg) => {
+        const result = await worker.processBatch({
+          Records: [{ messageId: msg.deliveryId, body: JSON.stringify(msg) }],
+        });
+        expect(result.batchItemFailures).toEqual([]);
+      });
+    }
+
+    const endHeapMb = process.memoryUsage().heapUsed / (1024 * 1024);
+    expect(endHeapMb - startHeapMb).toBeLessThan(128);
+    expect(repo.jobs.size).toBe(waveSize * waves);
+    for (const job of repo.jobs.values()) {
+      expect(job.status).toBe('COMPLETED_NO_FINDINGS');
+    }
   });
 
   it('enforces AI, inline publication, and rolling weekly spend kill switches safely', async () => {

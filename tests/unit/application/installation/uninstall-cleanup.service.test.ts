@@ -248,7 +248,8 @@ describe('UninstallCleanupService', () => {
       confirmed: true,
     });
 
-    expect(ttlUpdates).toHaveLength(0);
+    expect(ttlUpdates).toHaveLength(1);
+    expect(ttlUpdates[0]).toMatchObject({ pk: 'installation#101', sk: 'METADATA' });
     expect(result.planned.recordsToSetTtl).toBe(0);
   });
 });

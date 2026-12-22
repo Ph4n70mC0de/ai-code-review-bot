@@ -57,20 +57,23 @@ describe('manage-repo-config CLI', () => {
         repositoryId: 20,
         configJson: JSON.stringify({
           enabled: true,
-          disabledCategories: ['testing'],
-          excludedPaths: ['generated/**'],
+          enabledCategories: ['security', 'correctness'],
+          excludedPathPrefixes: ['generated/'],
         }),
       },
       store,
     );
-    expect(setRes).toMatchObject({ enabled: true, disabledCategories: ['testing'] });
+    expect(setRes).toMatchObject({
+      enabled: true,
+      enabledCategories: ['security', 'correctness'],
+    });
     expect(store.putRepositoryConfig).toHaveBeenCalledTimes(1);
 
     const getRes = await runManageRepoConfigCli(
       { action: 'get', installationId: 10, repositoryId: 20 },
       store,
     );
-    expect(getRes).toMatchObject({ enabled: true, excludedPaths: ['generated/**'] });
+    expect(getRes).toMatchObject({ enabled: true, excludedPathPrefixes: ['generated/'] });
 
     const delRes = await runManageRepoConfigCli(
       { action: 'delete', installationId: 10, repositoryId: 20 },

@@ -15,7 +15,6 @@ import {
   RepositoryConfigSchema,
 } from '../../domain/policies/repository-config.js';
 import { buildInstallationItemsGsiKey } from '../../domain/review/idempotency.js';
-import { AppError } from '../../shared/errors.js';
 import type { DynamoDocumentClientLike } from './dynamodb-webhook.repository.js';
 
 const ONE_HOUR_SECONDS = 3_600;
@@ -270,11 +269,11 @@ export class DynamoDbOperationalStore
     }
 
     if (pendingKeys.length > 0) {
-      throw new AppError({
-        code: 'TRANSIENT_INFRA_ERROR',
-        retryClass: 'retryable',
-        message: 'DynamoDB BatchGetCommand left unprocessed cost-budget keys after retries.',
-      });
+      const throttlingError = new Error(
+        'DynamoDB BatchGetCommand left unprocessed cost-budget keys after retries.',
+      );
+      throttlingError.name = 'ProvisionedThroughputExceededException';
+      throw throttlingError;
     }
 
     return Number((totalMicroUsd / MICRO_USD_SCALE).toFixed(8));

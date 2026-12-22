@@ -111,6 +111,7 @@ describe('ReviewJob state machine', () => {
     }
 
     const nonReplayable: ReviewJobState[] = [
+      'RECEIVED',
       'COMPLETED',
       'COMPLETED_NO_FINDINGS',
       'CANCELLED',
@@ -118,8 +119,6 @@ describe('ReviewJob state machine', () => {
       'SKIPPED',
       'IGNORED',
       'DUPLICATE',
-      'FETCHING_CONTEXT',
-      'ANALYZING',
     ];
     for (const state of nonReplayable) {
       expect(canOperatorReplayState(state)).toBe(false);

@@ -55,6 +55,16 @@ function synthesizeStack(enableArtifactsBucket = true): Template {
   return template;
 }
 
+function synthesizeEnvStack(envName: 'development' | 'staging' | 'production'): Template {
+  const app = new App();
+  const config = getEnvironmentConfig(envName);
+  const stack = new AiCodeReviewBotStack(app, `TestAiCodeReviewBotStack-${envName}`, {
+    config,
+    lambdaCode: lambda.Code.fromInline('exports.handler = async () => ({ statusCode: 200 });'),
+  });
+  return Template.fromStack(stack);
+}
+
 beforeAll(() => {
   synthesizeStack(true);
   synthesizeStack(false);
@@ -411,7 +421,7 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
 
   it('retains tables and enables PITR in staging and production stacks', () => {
     for (const envName of ['staging', 'production'] as const) {
-      const template = synthesizeStack(envName);
+      const template = synthesizeEnvStack(envName);
       const tables = template.findResources('AWS::DynamoDB::Table');
       for (const table of Object.values(tables)) {
         const res = table as {

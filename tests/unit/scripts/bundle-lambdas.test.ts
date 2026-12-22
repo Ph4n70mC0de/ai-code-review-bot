@@ -16,14 +16,32 @@ describe('bundleAllLambdas', () => {
       expect(typeof mod.handler).toBe('function');
 
       if (outPath.endsWith(path.join('webhook', 'index.mjs')) && mod.handler) {
-        const res = await mod.handler({
-          rawPath: '/health',
-          requestContext: { http: { method: 'GET', path: '/health' } },
-          headers: {},
-          isBase64Encoded: false,
-        });
-        expect(res.statusCode).toBe(200);
-        expect(res.body).toContain('"status":"ok"');
+        const prevTable = process.env['TABLE_NAME'];
+        const prevSecret = process.env['GITHUB_WEBHOOK_SECRET_ARN'];
+        process.env['TABLE_NAME'] = 'test-bundle-table';
+        process.env['GITHUB_WEBHOOK_SECRET_ARN'] =
+          'arn:aws:secretsmanager:us-east-1:123456789012:secret:test-webhook';
+        try {
+          const res = await mod.handler({
+            rawPath: '/health',
+            requestContext: { http: { method: 'GET', path: '/health' } },
+            headers: {},
+            isBase64Encoded: false,
+          });
+          expect(res.statusCode).toBe(200);
+          expect(res.body).toContain('"status":"ok"');
+        } finally {
+          if (prevTable === undefined) {
+            delete process.env['TABLE_NAME'];
+          } else {
+            process.env['TABLE_NAME'] = prevTable;
+          }
+          if (prevSecret === undefined) {
+            delete process.env['GITHUB_WEBHOOK_SECRET_ARN'];
+          } else {
+            process.env['GITHUB_WEBHOOK_SECRET_ARN'] = prevSecret;
+          }
+        }
       }
     }
 

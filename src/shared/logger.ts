@@ -39,7 +39,7 @@ const TOKEN_COUNT_TELEMETRY_KEY_PATTERN =
 
 const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:(?!-----BEGIN )[\s\S])*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:\\r?\\n[+\- \t]*(?:Proc-Type:[^\\"\r\n]*|DEK-Info:[^\\"\r\n]*|[A-Za-z0-9+/=]{8,}))+/g,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:(?:\\r)?\\n[+\- \t]*(?:Proc-Type:[^\\"\r\n]*|DEK-Info:[^\\"\r\n]*|[A-Za-z0-9+/=]{8,}))+/g,
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\r\n]+[+\- \t]*(?:Proc-Type:[^\r\n]*|DEK-Info:[^\r\n]*|[A-Za-z0-9+/=]{16,}))+/g,
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/g,
   /(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})/g,
