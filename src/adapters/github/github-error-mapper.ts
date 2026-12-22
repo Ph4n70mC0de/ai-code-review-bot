@@ -32,9 +32,14 @@ function computeRetryAfterSeconds(
 ): number {
   const retryAfterRaw = readHeader(headers, 'retry-after');
   if (retryAfterRaw !== undefined) {
-    const parsed = Number(retryAfterRaw);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      return Math.ceil(parsed);
+    const trimmed = retryAfterRaw.trim();
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return Math.max(1, Math.ceil(parsed));
+    }
+    const targetMs = Date.parse(trimmed);
+    if (Number.isFinite(targetMs)) {
+      return Math.max(1, Math.ceil((targetMs - nowMs) / 1000));
     }
   }
 
@@ -79,7 +84,9 @@ export function mapGitHubError(error: unknown, nowMs: number = Date.now()): AppE
     const remaining = readHeader(headers, 'x-ratelimit-remaining');
     const retryAfter = readHeader(headers, 'retry-after');
     const isRateLimit =
-      remaining === '0' || retryAfter !== undefined || /rate limit/i.test(message);
+      remaining === '0' ||
+      retryAfter !== undefined ||
+      /rate limit|abuse detection|secondary rate/i.test(message);
 
     if (isRateLimit) {
       return new AppError({

@@ -36,8 +36,12 @@ const SENSITIVE_KEY_SUBSTRING_PATTERN =
 
 const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-  /\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)\b/g,
-  /\bsk-[A-Za-z0-9_-]{16,}\b/g,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$/g,
+  /(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})/g,
+  /sk-(?:proj-)?[A-Za-z0-9_-]{16,}/g,
+  /(?:AKIA|ASIA)[0-9A-Z]{16}/g,
+  /xox[baprs]-[A-Za-z0-9-]{10,}/g,
+  /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
   /\bBearer\s+\S+/gi,
 ];
 

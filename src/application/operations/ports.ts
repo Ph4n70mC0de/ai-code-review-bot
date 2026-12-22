@@ -25,7 +25,11 @@ export interface OperatorReplayResetInput {
 
 export interface OperatorReplayRepository extends Pick<
   ReviewJobRepository,
-  'getById' | 'getInstallationStatus' | 'getPublication' | 'recordReplayMetadata'
+  | 'getById'
+  | 'getInstallationStatus'
+  | 'isRepositoryEnabled'
+  | 'getPublication'
+  | 'recordReplayMetadata'
 > {
   resetForOperatorReplay(input: OperatorReplayResetInput): Promise<TransitionResult>;
 }

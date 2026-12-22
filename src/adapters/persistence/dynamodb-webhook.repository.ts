@@ -80,6 +80,72 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
     return result.Item?.status ?? null;
   }
 
+  async isRepositoryEnabled(installationId: number, repositoryId: number): Promise<boolean> {
+    const result = (await this.docClient.send(
+      new GetCommand({
+        TableName: this.tableName,
+        Key: { pk: buildRepositoryInstallationKey(installationId, repositoryId), sk: 'METADATA' },
+      }),
+    )) as { Item?: { enabled?: boolean | undefined } | undefined };
+
+    if (!result.Item || typeof result.Item.enabled !== 'boolean') {
+      return true;
+    }
+    return result.Item.enabled;
+  }
+
+  async getJobStatus(reviewId: string): Promise<string | null> {
+    const result = (await this.docClient.send(
+      new GetCommand({
+        TableName: this.tableName,
+        Key: { pk: reviewId, sk: 'JOB' },
+      }),
+    )) as { Item?: { status?: string | undefined } | undefined };
+
+    return result.Item?.status ?? null;
+  }
+
+  async findLatestJobByHeadSha(
+    installationId: number,
+    repositoryId: number,
+    headSha: string,
+  ): Promise<{ readonly pullNumber: number; readonly baseSha: string } | null> {
+    const gsi2pk = buildInstallationItemsGsiKey(installationId);
+    let lastKey: Record<string, unknown> | undefined;
+
+    do {
+      const result = (await this.docClient.send(
+        new QueryCommand({
+          TableName: this.tableName,
+          IndexName: 'GSI2',
+          KeyConditionExpression: 'gsi2pk = :gsi2pk AND begins_with(gsi2sk, :prefix)',
+          FilterExpression: 'repositoryId = :repoId AND headSha = :headSha',
+          ExpressionAttributeValues: {
+            ':gsi2pk': gsi2pk,
+            ':prefix': 'JOB#',
+            ':repoId': repositoryId,
+            ':headSha': headSha,
+          },
+          ...(lastKey !== undefined ? { ExclusiveStartKey: lastKey } : {}),
+        }),
+      )) as {
+        Items?: Array<{ pullNumber?: number; baseSha?: string }>;
+        LastEvaluatedKey?: Record<string, unknown>;
+      };
+
+      const match = (result.Items ?? []).find(
+        (item) => typeof item.pullNumber === 'number' && typeof item.baseSha === 'string',
+      );
+      if (match && typeof match.pullNumber === 'number' && typeof match.baseSha === 'string') {
+        return { pullNumber: match.pullNumber, baseSha: match.baseSha };
+      }
+
+      lastKey = result.LastEvaluatedKey;
+    } while (lastKey !== undefined);
+
+    return null;
+  }
+
   async upsertInstallation(record: InstallationRecord): Promise<void> {
     const key = buildInstallationKey(record.installationId);
     await this.docClient.send(
@@ -95,8 +161,90 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
           status: record.status,
           updatedAt: record.updatedAt,
         },
+        ConditionExpression: 'attribute_not_exists(updatedAt) OR updatedAt <= :updatedAt',
+        ExpressionAttributeValues: {
+          ':updatedAt': record.updatedAt,
+        },
       }),
     );
+  }
+
+  async recordDeliveryAndUpsertInstallation(
+    input: RecordDeliveryOnlyInput & {
+      readonly installation: InstallationRecord;
+      readonly initialRepositories?: readonly {
+        readonly repositoryId: number;
+        readonly fullName: string;
+      }[];
+      readonly deletedTtlEpochSeconds?: number | undefined;
+    },
+  ): Promise<'recorded' | 'duplicate'> {
+    const deliveryKey = buildDeliveryKey(input.deliveryId);
+    const installKey = buildInstallationKey(input.installation.installationId);
+    const transactItems: object[] = [
+      {
+        Put: {
+          TableName: this.tableName,
+          Item: {
+            pk: deliveryKey,
+            sk: 'DELIVERY',
+            entityType: 'DELIVERY',
+            deliveryId: input.deliveryId,
+            eventType: input.eventType,
+            action: input.action,
+            receivedAt: input.receivedAt,
+            ttl: input.ttlEpochSeconds,
+          },
+          ConditionExpression: 'attribute_not_exists(pk)',
+        },
+      },
+      {
+        Put: {
+          TableName: this.tableName,
+          Item: {
+            pk: installKey,
+            sk: 'METADATA',
+            entityType: 'INSTALLATION',
+            installationId: input.installation.installationId,
+            accountId: input.installation.accountId,
+            accountLogin: input.installation.accountLogin,
+            status: input.installation.status,
+            updatedAt: input.installation.updatedAt,
+            ...(input.deletedTtlEpochSeconds !== undefined
+              ? { ttl: input.deletedTtlEpochSeconds }
+              : {}),
+          },
+          ConditionExpression: 'attribute_not_exists(updatedAt) OR updatedAt <= :updatedAt',
+          ExpressionAttributeValues: {
+            ':updatedAt': input.installation.updatedAt,
+          },
+        },
+      },
+    ];
+
+    try {
+      await this.docClient.send(
+        new TransactWriteCommand({
+          TransactItems: transactItems,
+        }),
+      );
+    } catch (error) {
+      if (isConditionalFailure(error)) {
+        return 'duplicate';
+      }
+      throw error;
+    }
+
+    if (input.initialRepositories && input.initialRepositories.length > 0) {
+      await this.updateInstallationRepositories({
+        installationId: input.installation.installationId,
+        added: input.initialRepositories,
+        removed: [],
+        updatedAt: input.installation.updatedAt,
+      });
+    }
+
+    return 'recorded';
   }
 
   async updateInstallationRepositories(input: UpdateInstallationRepositoriesInput): Promise<void> {
@@ -196,6 +344,10 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
       baseSha: input.baseSha,
       reviewProfileVersion: input.reviewProfileVersion,
       enqueuedAt: input.receivedAt,
+      ...(input.checkRunId !== undefined ? { checkRunId: input.checkRunId } : {}),
+      ...(input.publicationVersion !== undefined
+        ? { publicationVersion: input.publicationVersion }
+        : {}),
     };
 
     try {
@@ -267,6 +419,10 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
                   baseSha: input.baseSha,
                   reviewProfileVersion: input.reviewProfileVersion,
                   enqueuedAt: input.receivedAt,
+                  ...(input.checkRunId !== undefined ? { checkRunId: input.checkRunId } : {}),
+                  ...(input.publicationVersion !== undefined
+                    ? { publicationVersion: input.publicationVersion }
+                    : {}),
                   status: 'PENDING',
                   attemptCount: 0,
                   createdAt: input.receivedAt,
@@ -307,84 +463,221 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
       input.pullNumber,
     );
 
-    const queryResult = (await this.docClient.send(
-      new QueryCommand({
-        TableName: this.tableName,
-        IndexName: 'GSI1',
-        KeyConditionExpression: 'gsi1pk = :gsi1pk',
-        ExpressionAttributeValues: {
-          ':gsi1pk': prGsiKey,
-        },
-      }),
-    )) as { Items?: Array<{ pk?: string; sk?: string; status?: string }> | undefined };
-
     let cancelled = 0;
-    for (const item of queryResult.Items ?? []) {
-      if (!item.pk || !item.sk || item.status !== 'QUEUED') {
-        continue;
-      }
+    let lastKey: Record<string, unknown> | undefined;
 
-      try {
-        await this.docClient.send(
-          new UpdateCommand({
-            TableName: this.tableName,
-            Key: { pk: item.pk, sk: item.sk },
-            UpdateExpression: 'SET #status = :cancelled, cancelReason = :reason, updatedAt = :now',
-            ConditionExpression: '#status = :queued',
-            ExpressionAttributeNames: {
-              '#status': 'status',
-            },
-            ExpressionAttributeValues: {
-              ':cancelled': 'CANCELLED',
-              ':queued': 'QUEUED',
-              ':reason': input.reason,
-              ':now': input.updatedAt,
-            },
-          }),
-        );
-        cancelled += 1;
-      } catch (error) {
-        if (!isConditionalFailure(error)) {
-          throw error;
+    do {
+      const queryResult = (await this.docClient.send(
+        new QueryCommand({
+          TableName: this.tableName,
+          IndexName: 'GSI1',
+          KeyConditionExpression: 'gsi1pk = :gsi1pk',
+          ExpressionAttributeValues: {
+            ':gsi1pk': prGsiKey,
+          },
+          ...(lastKey !== undefined ? { ExclusiveStartKey: lastKey } : {}),
+        }),
+      )) as {
+        Items?: Array<{ pk?: string; sk?: string; status?: string }> | undefined;
+        LastEvaluatedKey?: Record<string, unknown> | undefined;
+      };
+
+      for (const item of queryResult.Items ?? []) {
+        if (
+          !item.pk ||
+          !item.sk ||
+          (item.status !== 'QUEUED' && item.status !== 'FAILED_RETRYABLE')
+        ) {
+          continue;
+        }
+
+        try {
+          await this.docClient.send(
+            new UpdateCommand({
+              TableName: this.tableName,
+              Key: { pk: item.pk, sk: item.sk },
+              UpdateExpression:
+                'SET #status = :cancelled, cancelReason = :reason, updatedAt = :now',
+              ConditionExpression: '#status IN (:queued, :retryable)',
+              ExpressionAttributeNames: {
+                '#status': 'status',
+              },
+              ExpressionAttributeValues: {
+                ':cancelled': 'CANCELLED',
+                ':queued': 'QUEUED',
+                ':retryable': 'FAILED_RETRYABLE',
+                ':reason': input.reason,
+                ':now': input.updatedAt,
+              },
+            }),
+          );
+          cancelled += 1;
+        } catch (error) {
+          if (!isConditionalFailure(error)) {
+            throw error;
+          }
         }
       }
-    }
+
+      lastKey = queryResult.LastEvaluatedKey;
+    } while (lastKey !== undefined);
 
     return cancelled;
   }
 
-  async markDispatched(outboxId: string, dispatchedAt: string): Promise<void> {
-    await this.docClient.send(
-      new UpdateCommand({
-        TableName: this.tableName,
-        Key: { pk: outboxId, sk: 'OUTBOX' },
-        UpdateExpression:
-          'SET #status = :dispatched, dispatchedAt = :dispatchedAt REMOVE gsi1pk, gsi1sk',
-        ExpressionAttributeNames: {
-          '#status': 'status',
-        },
-        ExpressionAttributeValues: {
-          ':dispatched': 'DISPATCHED',
-          ':dispatchedAt': dispatchedAt,
-        },
-      }),
-    );
+  async cancelPendingJobsForRepository(input: {
+    readonly installationId: number;
+    readonly repositoryId: number;
+    readonly reason: string;
+    readonly updatedAt: string;
+  }): Promise<number> {
+    const gsi2pk = buildInstallationItemsGsiKey(input.installationId);
+    let cancelled = 0;
+    let lastKey: Record<string, unknown> | undefined;
+
+    do {
+      const result = (await this.docClient.send(
+        new QueryCommand({
+          TableName: this.tableName,
+          IndexName: 'GSI2',
+          KeyConditionExpression: 'gsi2pk = :gsi2pk AND begins_with(gsi2sk, :prefix)',
+          FilterExpression: 'repositoryId = :repoId',
+          ExpressionAttributeValues: {
+            ':gsi2pk': gsi2pk,
+            ':prefix': 'JOB#',
+            ':repoId': input.repositoryId,
+          },
+          ...(lastKey !== undefined ? { ExclusiveStartKey: lastKey } : {}),
+        }),
+      )) as {
+        Items?: Array<{ pk?: string; sk?: string; status?: string }> | undefined;
+        LastEvaluatedKey?: Record<string, unknown> | undefined;
+      };
+
+      for (const item of result.Items ?? []) {
+        if (
+          !item.pk ||
+          !item.sk ||
+          (item.status !== 'QUEUED' && item.status !== 'FAILED_RETRYABLE')
+        ) {
+          continue;
+        }
+
+        try {
+          await this.docClient.send(
+            new UpdateCommand({
+              TableName: this.tableName,
+              Key: { pk: item.pk, sk: item.sk },
+              UpdateExpression:
+                'SET #status = :cancelled, cancelReason = :reason, updatedAt = :now',
+              ConditionExpression: '#status IN (:queued, :retryable)',
+              ExpressionAttributeNames: { '#status': 'status' },
+              ExpressionAttributeValues: {
+                ':cancelled': 'CANCELLED',
+                ':queued': 'QUEUED',
+                ':retryable': 'FAILED_RETRYABLE',
+                ':reason': input.reason,
+                ':now': input.updatedAt,
+              },
+            }),
+          );
+          cancelled += 1;
+        } catch (error) {
+          if (!isConditionalFailure(error)) {
+            throw error;
+          }
+        }
+      }
+
+      lastKey = result.LastEvaluatedKey;
+    } while (lastKey !== undefined);
+
+    return cancelled;
+  }
+
+  async markDispatched(
+    outboxId: string,
+    dispatchedAt: string,
+    ttlEpochSeconds?: number,
+  ): Promise<void> {
+    const resolvedTtl = ttlEpochSeconds ?? Math.floor(Date.parse(dispatchedAt) / 1000) + 7 * 86_400;
+    try {
+      await this.docClient.send(
+        new UpdateCommand({
+          TableName: this.tableName,
+          Key: { pk: outboxId, sk: 'OUTBOX' },
+          UpdateExpression:
+            'SET #status = :dispatched, dispatchedAt = :dispatchedAt, #ttl = :ttl REMOVE gsi1pk, gsi1sk',
+          ConditionExpression: 'attribute_exists(pk)',
+          ExpressionAttributeNames: {
+            '#status': 'status',
+            '#ttl': 'ttl',
+          },
+          ExpressionAttributeValues: {
+            ':dispatched': 'DISPATCHED',
+            ':dispatchedAt': dispatchedAt,
+            ':ttl': resolvedTtl,
+          },
+        }),
+      );
+    } catch (error) {
+      // Ignore if item was deleted concurrently by uninstall cleanup.
+      if (!isConditionalFailure(error)) {
+        throw error;
+      }
+    }
   }
 
   async incrementAttempt(outboxId: string, attemptedAt: string): Promise<void> {
-    await this.docClient.send(
-      new UpdateCommand({
-        TableName: this.tableName,
-        Key: { pk: outboxId, sk: 'OUTBOX' },
-        UpdateExpression:
-          'SET attemptCount = if_not_exists(attemptCount, :zero) + :one, lastAttemptAt = :now',
-        ExpressionAttributeValues: {
-          ':zero': 0,
-          ':one': 1,
-          ':now': attemptedAt,
-        },
-      }),
-    );
+    try {
+      await this.docClient.send(
+        new UpdateCommand({
+          TableName: this.tableName,
+          Key: { pk: outboxId, sk: 'OUTBOX' },
+          UpdateExpression:
+            'SET attemptCount = if_not_exists(attemptCount, :zero) + :one, lastAttemptAt = :now',
+          ConditionExpression: 'attribute_exists(pk)',
+          ExpressionAttributeValues: {
+            ':zero': 0,
+            ':one': 1,
+            ':now': attemptedAt,
+          },
+        }),
+      );
+    } catch (error) {
+      if (!isConditionalFailure(error)) {
+        throw error;
+      }
+    }
+  }
+
+  async markDeadLettered(outboxId: string, failedAt: string, reason: string): Promise<void> {
+    const ttl = Math.floor(Date.parse(failedAt) / 1000) + 14 * 86_400;
+    try {
+      await this.docClient.send(
+        new UpdateCommand({
+          TableName: this.tableName,
+          Key: { pk: outboxId, sk: 'OUTBOX' },
+          UpdateExpression:
+            'SET #status = :deadLettered, deadLetterReason = :reason, deadLetteredAt = :now, #ttl = :ttl REMOVE gsi1pk, gsi1sk',
+          ConditionExpression: 'attribute_exists(pk)',
+          ExpressionAttributeNames: {
+            '#status': 'status',
+            '#ttl': 'ttl',
+          },
+          ExpressionAttributeValues: {
+            ':deadLettered': 'DEAD_LETTERED',
+            ':reason': reason,
+            ':now': failedAt,
+            ':ttl': ttl,
+          },
+        }),
+      );
+    } catch (error) {
+      if (!isConditionalFailure(error)) {
+        throw error;
+      }
+    }
   }
 
   async listPendingOutboxItems(

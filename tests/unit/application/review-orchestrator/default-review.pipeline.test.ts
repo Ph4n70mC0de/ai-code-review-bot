@@ -78,10 +78,12 @@ describe('DefaultReviewPipeline', () => {
     expect(await pipeline.checkPrFreshness(msg)).toEqual({
       fresh: false,
       currentHeadSha: '9999999999999999999999999999999999999999',
+      reason: 'sha_changed',
     });
     expect(await pipeline.checkPrFreshness(msg)).toEqual({
       fresh: false,
       currentHeadSha: 'abcdef1234567890abcdef1234567890abcdef12',
+      reason: 'closed',
     });
   });
 

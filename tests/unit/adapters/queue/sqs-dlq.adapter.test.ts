@@ -22,11 +22,13 @@ describe('SqsDlqAdapter', () => {
           },
         ],
       })
+      .mockResolvedValueOnce({ Messages: [] })
       .mockResolvedValue({});
 
     const adapter = new SqsDlqAdapter({
       dlqUrl: 'https://sqs.us-east-1.amazonaws.com/123/dlq',
       mainQueueUrl: 'https://sqs.us-east-1.amazonaws.com/123/main',
+      waitTimeSeconds: 0,
       sqsClient: { send },
     });
 
@@ -58,12 +60,12 @@ describe('SqsDlqAdapter', () => {
     };
 
     await adapter.sendToMainQueue(queueMsg);
-    expect(send.mock.calls[1]?.[0]).toBeInstanceOf(SendMessageCommand);
+    expect(send.mock.calls[2]?.[0]).toBeInstanceOf(SendMessageCommand);
 
     await adapter.deleteFromDlq('rh-1');
-    expect(send.mock.calls[2]?.[0]).toBeInstanceOf(DeleteMessageCommand);
+    expect(send.mock.calls[3]?.[0]).toBeInstanceOf(DeleteMessageCommand);
 
     await adapter.releaseVisibility('rh-1');
-    expect(send.mock.calls[3]?.[0]).toBeInstanceOf(ChangeMessageVisibilityCommand);
+    expect(send.mock.calls[4]?.[0]).toBeInstanceOf(ChangeMessageVisibilityCommand);
   });
 });

@@ -5,6 +5,7 @@ import type {
 } from '../../application/operations/ports.js';
 import type {
   JobTransitionInput,
+  ReclaimStaleJobInput,
   RecordReplayMetadataInput,
   ReviewJobRepository,
   TransitionResult,
@@ -14,6 +15,7 @@ import {
   buildInstallationItemsGsiKey,
   buildInstallationKey,
   buildPublicationKey,
+  buildRepositoryInstallationKey,
   extractInstallationIdFromReviewId,
 } from '../../domain/review/idempotency.js';
 import { assertValidJobTransition } from '../../domain/review/state-machine.js';
@@ -76,6 +78,7 @@ function mapJobItem(item: Record<string, unknown>): ReviewJobRecord | null {
     ...(typeof item['supersededBySha'] === 'string'
       ? { supersededBySha: item['supersededBySha'] }
       : {}),
+    ...(typeof item['checkRunId'] === 'number' ? { checkRunId: item['checkRunId'] } : {}),
   };
 }
 
@@ -118,6 +121,20 @@ export class DynamoDbReviewJobRepository implements ReviewJobRepository, Operato
     return result.Item?.status ?? null;
   }
 
+  async isRepositoryEnabled(installationId: number, repositoryId: number): Promise<boolean> {
+    const result = (await this.docClient.send(
+      new GetCommand({
+        TableName: this.tableName,
+        Key: { pk: buildRepositoryInstallationKey(installationId, repositoryId), sk: 'METADATA' },
+      }),
+    )) as { Item?: { enabled?: boolean | undefined } | undefined };
+
+    if (!result.Item || typeof result.Item.enabled !== 'boolean') {
+      return true;
+    }
+    return result.Item.enabled;
+  }
+
   async transition(input: JobTransitionInput): Promise<TransitionResult> {
     assertValidJobTransition(input.from, input.to);
 
@@ -128,6 +145,12 @@ export class DynamoDbReviewJobRepository implements ReviewJobRepository, Operato
       ':to': input.to,
       ':updatedAt': input.updatedAt,
     };
+    const conditionClauses = ['#status = :expectedFrom'];
+
+    if (input.installationId !== undefined) {
+      conditionClauses.push('installationId = :installationId');
+      exprValues[':installationId'] = input.installationId;
+    }
 
     if (input.incrementAttempt) {
       setClauses.push('attemptCount = if_not_exists(attemptCount, :zero) + :one');
@@ -145,13 +168,18 @@ export class DynamoDbReviewJobRepository implements ReviewJobRepository, Operato
       exprValues[':supersededBySha'] = input.supersededBySha;
     }
 
+    if (input.checkRunId !== undefined) {
+      setClauses.push('checkRunId = :checkRunId');
+      exprValues[':checkRunId'] = input.checkRunId;
+    }
+
     try {
       const result = (await this.docClient.send(
         new UpdateCommand({
           TableName: this.tableName,
           Key: { pk: input.reviewId, sk: 'JOB' },
           UpdateExpression: `SET ${setClauses.join(', ')}`,
-          ConditionExpression: '#status = :expectedFrom',
+          ConditionExpression: conditionClauses.join(' AND '),
           ExpressionAttributeNames: exprNames,
           ExpressionAttributeValues: exprValues,
           ReturnValues: 'ALL_NEW',
@@ -169,6 +197,64 @@ export class DynamoDbReviewJobRepository implements ReviewJobRepository, Operato
       }
       throw error;
     }
+  }
+
+  async reclaimStaleJob(input: ReclaimStaleJobInput): Promise<TransitionResult> {
+    const conditionClauses = ['#status = :expectedFrom', 'updatedAt <= :staleBefore'];
+    const exprValues: Record<string, unknown> = {
+      ':expectedFrom': input.from,
+      ':staleBefore': input.staleBeforeIso,
+      ':fetching': 'FETCHING_CONTEXT',
+      ':updatedAt': input.updatedAt,
+      ':zero': 0,
+      ':one': 1,
+    };
+
+    if (input.installationId !== undefined) {
+      conditionClauses.push('installationId = :installationId');
+      exprValues[':installationId'] = input.installationId;
+    }
+
+    try {
+      const result = (await this.docClient.send(
+        new UpdateCommand({
+          TableName: this.tableName,
+          Key: { pk: input.reviewId, sk: 'JOB' },
+          UpdateExpression:
+            'SET #status = :fetching, updatedAt = :updatedAt, attemptCount = if_not_exists(attemptCount, :zero) + :one',
+          ConditionExpression: conditionClauses.join(' AND '),
+          ExpressionAttributeNames: { '#status': 'status' },
+          ExpressionAttributeValues: exprValues,
+          ReturnValues: 'ALL_NEW',
+        }),
+      )) as { Attributes?: Record<string, unknown> | undefined };
+
+      const updated = result.Attributes ? mapJobItem(result.Attributes) : null;
+      if (!updated) {
+        return { applied: false, reason: 'conflict' };
+      }
+      return { applied: true, job: updated };
+    } catch (error) {
+      if (isConditionalCheckFailed(error)) {
+        return { applied: false, reason: 'conflict' };
+      }
+      throw error;
+    }
+  }
+
+  async recordCheckRunId(reviewId: string, checkRunId: number, updatedAt: string): Promise<void> {
+    await this.docClient.send(
+      new UpdateCommand({
+        TableName: this.tableName,
+        Key: { pk: reviewId, sk: 'JOB' },
+        UpdateExpression: 'SET checkRunId = :checkRunId, updatedAt = :updatedAt',
+        ConditionExpression: 'attribute_exists(pk)',
+        ExpressionAttributeValues: {
+          ':checkRunId': checkRunId,
+          ':updatedAt': updatedAt,
+        },
+      }),
+    );
   }
 
   async getPublication(
@@ -275,13 +361,14 @@ export class DynamoDbReviewJobRepository implements ReviewJobRepository, Operato
           TableName: this.tableName,
           Key: { pk: input.reviewId, sk: 'JOB' },
           UpdateExpression:
-            'SET #status = :queued, replayMetadata = :replay, updatedAt = :now REMOVE lastErrorCode',
+            'SET #status = :queued, attemptCount = :zero, replayMetadata = :replay, updatedAt = :now REMOVE lastErrorCode',
           ConditionExpression: '#status IN (:s0, :s1, :s2, :s3)',
           ExpressionAttributeNames: {
             '#status': 'status',
           },
           ExpressionAttributeValues: {
             ':queued': 'QUEUED',
+            ':zero': 0,
             ':s0': 'QUEUED',
             ':s1': 'FAILED_RETRYABLE',
             ':s2': 'FAILED_PERMANENT',

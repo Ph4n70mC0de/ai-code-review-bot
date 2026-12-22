@@ -11,6 +11,7 @@ export interface DynamoDbStreamRecord {
   eventID?: string | undefined;
   eventName?: string | undefined;
   dynamodb?: {
+    SequenceNumber?: string | undefined;
     NewImage?: Record<string, DynamoDbAttributeValue> | undefined;
   };
 }
@@ -72,6 +73,8 @@ function parseOutboxStreamImage(
     headSha: readStringAttr(image, 'headSha'),
     baseSha: readStringAttr(image, 'baseSha'),
     reviewProfileVersion: readStringAttr(image, 'reviewProfileVersion'),
+    checkRunId: readNumberAttr(image, 'checkRunId'),
+    publicationVersion: readStringAttr(image, 'publicationVersion'),
     enqueuedAt: readStringAttr(image, 'enqueuedAt'),
   });
 
@@ -103,7 +106,8 @@ export class OutboxDispatcherService {
     const batchItemFailures: BatchItemFailure[] = [];
 
     for (const record of records) {
-      const eventId = record.eventID ?? '';
+      const failureId = record.dynamodb?.SequenceNumber ?? record.eventID ?? '';
+      const eventId = record.eventID ?? failureId;
       if (record.eventName !== 'INSERT') {
         continue;
       }
@@ -139,8 +143,8 @@ export class OutboxDispatcherService {
           outbox_id: message.outboxId,
           error,
         });
-        if (eventId.length > 0) {
-          batchItemFailures.push({ itemIdentifier: eventId });
+        if (failureId.length > 0) {
+          batchItemFailures.push({ itemIdentifier: failureId });
         }
       }
     }

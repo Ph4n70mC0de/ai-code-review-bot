@@ -1,3 +1,11 @@
+import type { ReviewUsageRecorder } from '../../adapters/persistence/dynamodb-operational-store.js';
+import {
+  type RepositoryConfig,
+  type RepositoryConfigProvider,
+  toBudgetOverrides,
+  toFileFilterOverrides,
+  toPublicationPolicy,
+} from '../../domain/policies/repository-config.js';
 import type {
   PreparedPullRequestContext,
   PullRequestRef,
@@ -27,12 +35,22 @@ export interface DefaultReviewPipelineDeps {
   readonly prContextService: Pick<PrContextService, 'prepareContext'>;
   readonly aiReviewService: Pick<AiReviewService, 'execute'>;
   readonly findingValidationService: Pick<FindingValidationService, 'validateAndSelect'>;
-  readonly publisher: Pick<GitHubReviewPublisher, 'publishReview'>;
+  readonly publisher: Pick<GitHubReviewPublisher, 'publishReview'> &
+    Partial<Pick<GitHubReviewPublisher, 'publishInProgressCheckRun' | 'publishSkippedCheckRun'>>;
+  readonly emitInProgressCheckRun?: boolean | undefined;
+  readonly repositoryConfigProvider?: RepositoryConfigProvider | undefined;
+  readonly usageRecorder?: ReviewUsageRecorder | undefined;
+}
+
+interface PipelineContextEnvelope {
+  readonly context: PreparedPullRequestContext;
+  readonly repoConfig: RepositoryConfig | null;
 }
 
 interface PipelineAnalysisEnvelope {
   readonly context: PreparedPullRequestContext;
   readonly aiResult: ExecuteAiReviewResult;
+  readonly repoConfig?: RepositoryConfig | null | undefined;
 }
 
 interface PipelineValidatedEnvelope extends PipelineAnalysisEnvelope {
@@ -65,7 +83,11 @@ export class DefaultReviewPipeline implements ReviewPipeline {
   private readonly prContextService: Pick<PrContextService, 'prepareContext'>;
   private readonly aiReviewService: Pick<AiReviewService, 'execute'>;
   private readonly findingValidationService: Pick<FindingValidationService, 'validateAndSelect'>;
-  private readonly publisher: Pick<GitHubReviewPublisher, 'publishReview'>;
+  private readonly publisher: Pick<GitHubReviewPublisher, 'publishReview'> &
+    Partial<Pick<GitHubReviewPublisher, 'publishInProgressCheckRun' | 'publishSkippedCheckRun'>>;
+  private readonly emitInProgressCheckRun: boolean;
+  private readonly repositoryConfigProvider: RepositoryConfigProvider | undefined;
+  private readonly usageRecorder: ReviewUsageRecorder | undefined;
 
   constructor(deps: DefaultReviewPipelineDeps) {
     this.githubClient = deps.githubClient;
@@ -73,19 +95,53 @@ export class DefaultReviewPipeline implements ReviewPipeline {
     this.aiReviewService = deps.aiReviewService;
     this.findingValidationService = deps.findingValidationService;
     this.publisher = deps.publisher;
+    this.emitInProgressCheckRun = deps.emitInProgressCheckRun ?? false;
+    this.repositoryConfigProvider = deps.repositoryConfigProvider;
+    this.usageRecorder = deps.usageRecorder;
   }
 
   readonly checkPrFreshness = async (message: ReviewQueueMessage): Promise<PrFreshnessResult> => {
     const ref = toPullRequestRef(message);
     const headState = await this.githubClient.getCurrentPullRequestHead(ref);
+    if (headState.state !== 'open') {
+      return {
+        fresh: false,
+        currentHeadSha: headState.headSha,
+        reason: 'closed',
+      };
+    }
+    if (headState.headSha !== message.headSha) {
+      return {
+        fresh: false,
+        currentHeadSha: headState.headSha,
+        reason: 'sha_changed',
+      };
+    }
     return {
-      fresh: headState.state === 'open' && headState.headSha === message.headSha,
+      fresh: true,
       currentHeadSha: headState.headSha,
     };
   };
 
   readonly fetchContext = async (message: ReviewQueueMessage): Promise<FetchContextResult> => {
-    const prepared = await this.prContextService.prepareContext(message);
+    const repoConfig = this.repositoryConfigProvider
+      ? await this.repositoryConfigProvider.getRepositoryConfig(
+          message.installationId,
+          message.repositoryId,
+        )
+      : null;
+
+    if (repoConfig?.enabled === false) {
+      return {
+        status: 'skipped',
+        reason: 'repository_disabled_by_config',
+      };
+    }
+
+    const prepared = await this.prContextService.prepareContext(message, {
+      fileFilterOverrides: toFileFilterOverrides(repoConfig),
+      budgetOverrides: toBudgetOverrides(repoConfig),
+    });
     if (prepared.status === 'skipped') {
       return {
         status: 'skipped',
@@ -93,9 +149,13 @@ export class DefaultReviewPipeline implements ReviewPipeline {
       };
     }
 
+    const envelope: PipelineContextEnvelope = {
+      context: prepared.context,
+      repoConfig,
+    };
     return {
       status: 'ready',
-      context: prepared.context,
+      context: envelope,
     };
   };
 
@@ -103,14 +163,32 @@ export class DefaultReviewPipeline implements ReviewPipeline {
     readonly message: ReviewQueueMessage;
     readonly context: unknown;
   }): Promise<AnalyzeResult> => {
-    const context = input.context as PreparedPullRequestContext;
+    const raw = input.context as PipelineContextEnvelope | PreparedPullRequestContext;
+    const isEnvelope = 'context' in raw && 'repoConfig' in raw;
+    const context = isEnvelope ? raw.context : raw;
+    const repoConfig = isEnvelope ? raw.repoConfig : null;
+
     const aiResult = await this.aiReviewService.execute({
       reviewId: input.message.reviewId,
       correlationId: input.message.correlationId,
       context,
     });
 
-    const envelope: PipelineAnalysisEnvelope = { context, aiResult };
+    if (aiResult.usage && this.usageRecorder) {
+      try {
+        await this.usageRecorder.recordReviewUsage({
+          reviewId: input.message.reviewId,
+          installationId: input.message.installationId,
+          repositoryId: input.message.repositoryId,
+          usage: aiResult.usage,
+          recordedAt: new Date().toISOString(),
+        });
+      } catch {
+        // Non-fatal: usage telemetry must not fail review publication.
+      }
+    }
+
+    const envelope: PipelineAnalysisEnvelope = { context, aiResult, repoConfig };
     return {
       candidateFindingsCount: aiResult.candidateFindings.length,
       analysis: envelope,
@@ -121,7 +199,7 @@ export class DefaultReviewPipeline implements ReviewPipeline {
     readonly message: ReviewQueueMessage;
     readonly analysis: unknown;
   }): Promise<ValidateResult> => {
-    const { context, aiResult } = input.analysis as PipelineAnalysisEnvelope;
+    const { context, aiResult, repoConfig } = input.analysis as PipelineAnalysisEnvelope;
     const isPartialReview = context.isPartial || aiResult.status === 'partial';
 
     const validationResult = await this.findingValidationService.validateAndSelect({
@@ -131,6 +209,7 @@ export class DefaultReviewPipeline implements ReviewPipeline {
       candidateFindings: aiResult.candidateFindings,
       isPartialReview,
       abstained: aiResult.abstained,
+      policy: toPublicationPolicy(repoConfig),
     });
 
     let outcome: PublicationOutcome;
@@ -159,6 +238,8 @@ export class DefaultReviewPipeline implements ReviewPipeline {
     readonly message: ReviewQueueMessage;
     readonly validatedResult: unknown;
     readonly outcome: PublicationOutcome;
+    readonly existingCheckRunId?: number | undefined;
+    readonly onCheckRunCreated?: ((checkRunId: number) => Promise<void>) | undefined;
   }): Promise<PublishResult> => {
     const { context, aiResult, validationResult } =
       input.validatedResult as PipelineValidatedEnvelope;
@@ -174,6 +255,12 @@ export class DefaultReviewPipeline implements ReviewPipeline {
       aiResult,
       validationResult,
       outcome: input.outcome,
+      ...(input.existingCheckRunId !== undefined
+        ? { existingCheckRunId: input.existingCheckRunId }
+        : {}),
+      ...(input.onCheckRunCreated !== undefined
+        ? { onCheckRunCreated: input.onCheckRunCreated }
+        : {}),
     });
 
     return {
@@ -183,5 +270,41 @@ export class DefaultReviewPipeline implements ReviewPipeline {
         ? { githubReviewId: published.githubReviewId }
         : {}),
     };
+  };
+
+  readonly publishInProgressCheckRun = async (input: {
+    readonly message: ReviewQueueMessage;
+    readonly existingCheckRunId?: number | undefined;
+  }): Promise<{ readonly checkRunId: number }> => {
+    if (!this.emitInProgressCheckRun || !this.publisher.publishInProgressCheckRun) {
+      return { checkRunId: input.existingCheckRunId ?? 0 };
+    }
+    const ref = toPullRequestRef(input.message);
+    return this.publisher.publishInProgressCheckRun({
+      ref,
+      headSha: input.message.headSha,
+      ...(input.existingCheckRunId !== undefined
+        ? { existingCheckRunId: input.existingCheckRunId }
+        : {}),
+    });
+  };
+
+  readonly publishSkippedCheckRun = async (input: {
+    readonly message: ReviewQueueMessage;
+    readonly reason: string;
+    readonly existingCheckRunId?: number | undefined;
+  }): Promise<{ readonly checkRunId: number }> => {
+    if (!this.publisher.publishSkippedCheckRun) {
+      return { checkRunId: input.existingCheckRunId ?? 0 };
+    }
+    const ref = toPullRequestRef(input.message);
+    return this.publisher.publishSkippedCheckRun({
+      ref,
+      headSha: input.message.headSha,
+      reason: input.reason,
+      ...(input.existingCheckRunId !== undefined
+        ? { existingCheckRunId: input.existingCheckRunId }
+        : {}),
+    });
   };
 }

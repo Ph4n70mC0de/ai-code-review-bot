@@ -1,3 +1,4 @@
+import type { EnrichedFinding } from '../../domain/policies/publication-policy.js';
 import type {
   PreparedPullRequestContext,
   PullRequestRef,
@@ -32,6 +33,8 @@ export interface PublishReviewInput {
   readonly aiResult: ExecuteAiReviewResult;
   readonly validationResult: ValidateAndSelectResult;
   readonly outcome: PublicationOutcome;
+  readonly existingCheckRunId?: number | undefined;
+  readonly onCheckRunCreated?: ((checkRunId: number) => Promise<void>) | undefined;
 }
 
 export interface PublishReviewResult {
@@ -42,10 +45,28 @@ export interface PublishReviewResult {
   readonly inlineFallbackToSummary: boolean;
 }
 
+function toSummaryOnlyValidationResult(
+  validationResult: ValidateAndSelectResult,
+): ValidateAndSelectResult {
+  const downgradedFindings: EnrichedFinding[] = validationResult.publishedFindings.map(
+    (finding) => ({
+      ...finding,
+      placement: 'summary',
+    }),
+  );
+
+  return {
+    ...validationResult,
+    inlineFindings: [],
+    summaryOnlyFindings: downgradedFindings,
+    publishedFindings: downgradedFindings,
+  };
+}
+
 /**
  * Publishes an advisory GitHub Check Run and consolidated Pull Request Review,
- * falling back cleanly to a summary-only Check Run update if GitHub returns HTTP 422
- * for inline diff line coordinates.
+ * persisting checkRunId immediately to stay idempotent across retries and falling
+ * back accurately to a summary-only Check Run update if inline comments are suppressed or rejected (422).
  */
 export class GitHubReviewPublisher {
   private readonly githubClient: GitHubClient;
@@ -60,6 +81,48 @@ export class GitHubReviewPublisher {
     this.logger = options.logger;
   }
 
+  async publishInProgressCheckRun(input: {
+    readonly ref: PullRequestRef;
+    readonly headSha: string;
+    readonly existingCheckRunId?: number | undefined;
+  }): Promise<{ readonly checkRunId: number }> {
+    const result = await this.githubClient.createOrUpdateCheckRun({
+      installationId: input.ref.installationId,
+      owner: input.ref.owner,
+      repo: input.ref.repo,
+      headSha: input.headSha,
+      name: this.checkRunName,
+      status: 'in_progress',
+      title: 'Analyzing pull request...',
+      summary: 'AI Code Review is analyzing changed files for correctness and security.',
+      ...(input.existingCheckRunId !== undefined ? { checkRunId: input.existingCheckRunId } : {}),
+    });
+
+    return { checkRunId: result.checkRunId };
+  }
+
+  async publishSkippedCheckRun(input: {
+    readonly ref: PullRequestRef;
+    readonly headSha: string;
+    readonly reason: string;
+    readonly existingCheckRunId?: number | undefined;
+  }): Promise<{ readonly checkRunId: number }> {
+    const result = await this.githubClient.createOrUpdateCheckRun({
+      installationId: input.ref.installationId,
+      owner: input.ref.owner,
+      repo: input.ref.repo,
+      headSha: input.headSha,
+      name: this.checkRunName,
+      status: 'completed',
+      conclusion: 'neutral',
+      title: `Review skipped (${input.reason})`,
+      summary: `No eligible source files were reviewed (reason: \`${input.reason}\`).`,
+      ...(input.existingCheckRunId !== undefined ? { checkRunId: input.existingCheckRunId } : {}),
+    });
+
+    return { checkRunId: result.checkRunId };
+  }
+
   async publishReview(input: PublishReviewInput): Promise<PublishReviewResult> {
     const inlineFindings = input.validationResult.inlineFindings;
     const suppressedByKillSwitch = !this.inlinePublicationEnabled && inlineFindings.length > 0;
@@ -67,11 +130,15 @@ export class GitHubReviewPublisher {
       ? ['inline_publication_disabled_by_kill_switch']
       : undefined;
 
+    const initialValidationForSummary = suppressedByKillSwitch
+      ? toSummaryOnlyValidationResult(input.validationResult)
+      : input.validationResult;
+
     const initialCheckOutput = formatCheckRunOutput({
       reviewProfileVersion: input.reviewProfileVersion,
       context: input.context,
       aiResult: input.aiResult,
-      validationResult: input.validationResult,
+      validationResult: initialValidationForSummary,
       extraLimitations: initialExtraLimitations,
     });
 
@@ -91,7 +158,13 @@ export class GitHubReviewPublisher {
       title: initialCheckOutput.title,
       summary: initialCheckOutput.summary,
       text: initialCheckOutput.text,
+      ...(input.existingCheckRunId !== undefined ? { checkRunId: input.existingCheckRunId } : {}),
     });
+
+    // Persist checkRunId BEFORE attempting createPullRequestReview so retries update rather than duplicate.
+    if (input.onCheckRunCreated) {
+      await input.onCheckRunCreated(checkRun.checkRunId);
+    }
 
     if (suppressedByKillSwitch) {
       this.logger?.warn('Inline PR review comments suppressed by kill switch; Check Run only', {
@@ -153,6 +226,9 @@ export class GitHubReviewPublisher {
           path: finding.path,
           line: finding.line_end,
           side: finding.side,
+          ...(finding.line_start < finding.line_end
+            ? { startLine: finding.line_start, startSide: finding.side }
+            : {}),
           body: formatInlineCommentBody(finding),
         })),
       });
@@ -179,7 +255,7 @@ export class GitHubReviewPublisher {
           reviewProfileVersion: input.reviewProfileVersion,
           context: input.context,
           aiResult: input.aiResult,
-          validationResult: input.validationResult,
+          validationResult: toSummaryOnlyValidationResult(input.validationResult),
           extraLimitations: ['inline_comments_rejected_422_fallback_to_summary'],
         });
 

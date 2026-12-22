@@ -176,7 +176,8 @@ describe('UninstallCleanupService', () => {
         ttlEpochSeconds: expectedTtl,
       },
     ]);
-    expect(ttlUpdates).toHaveLength(2);
+    expect(ttlUpdates).toHaveLength(3);
+    expect(ttlUpdates.some((u) => u.pk === 'installation#101' && u.sk === 'METADATA')).toBe(true);
     expect(audits).toHaveLength(1);
     expect(audits[0]?.cleanupId).toBe('clean-fixed-1');
   });
@@ -207,7 +208,8 @@ describe('UninstallCleanupService', () => {
       confirmed: true,
     });
 
-    expect(ttlUpdates).toHaveLength(0);
+    expect(ttlUpdates).toHaveLength(1);
+    expect(ttlUpdates[0]?.pk).toBe('installation#101');
     expect(result.planned.recordsToSetTtl).toBe(0);
   });
 });

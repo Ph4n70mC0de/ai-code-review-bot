@@ -4,6 +4,7 @@ import type {
   ReviewAnalysisResult,
   ReviewProvider,
 } from '../../application/review-orchestrator/review-provider.port.js';
+import { isTransientInfrastructureError } from '../../domain/policies/retry-policy.js';
 import {
   AiReviewOutputSchema,
   OPENAI_REVIEW_OUTPUT_JSON_SCHEMA,
@@ -39,6 +40,8 @@ export interface OpenAIReviewProviderOptions {
   readonly baseUrl?: string | undefined;
   readonly timeoutMs?: number | undefined;
   readonly maxRepairAttempts?: number | undefined;
+  readonly maxTransientRetries?: number | undefined;
+  readonly sleepFn?: ((ms: number) => Promise<void>) | undefined;
   readonly pricingOverrides?: Readonly<Record<string, ModelPricingRate>> | undefined;
   readonly fetchFn?: typeof fetch | undefined;
   readonly now?: (() => number) | undefined;
@@ -144,7 +147,7 @@ function parseResponsesPayload(raw: unknown): ParsedOpenAiResponse {
       : 0;
 
   let refusalText: string | undefined;
-  let contentOutputText: string | undefined;
+  const outputTextParts: string[] = [];
 
   const outputItems = Array.isArray(root['output']) ? root['output'] : [];
   for (const item of outputItems) {
@@ -163,16 +166,13 @@ function parseResponsesPayload(raw: unknown): ParsedOpenAiResponse {
       ) {
         refusalText = contentRecord['refusal'];
       }
-      if (
-        contentRecord['type'] === 'output_text' &&
-        typeof contentRecord['text'] === 'string' &&
-        contentOutputText === undefined
-      ) {
-        contentOutputText = contentRecord['text'];
+      if (contentRecord['type'] === 'output_text' && typeof contentRecord['text'] === 'string') {
+        outputTextParts.push(contentRecord['text']);
       }
     }
   }
 
+  const contentOutputText = outputTextParts.length > 0 ? outputTextParts.join('') : undefined;
   const topOutputText =
     typeof root['output_text'] === 'string' && root['output_text'].length > 0
       ? root['output_text']
@@ -198,6 +198,8 @@ export class OpenAIReviewProvider implements ReviewProvider {
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
   private readonly maxRepairAttempts: number;
+  private readonly maxTransientRetries: number;
+  private readonly sleepFn: (ms: number) => Promise<void>;
   private readonly pricingOverrides: Readonly<Record<string, ModelPricingRate>> | undefined;
   private readonly fetchFn: typeof fetch;
   private readonly now: () => number;
@@ -209,10 +211,40 @@ export class OpenAIReviewProvider implements ReviewProvider {
     this.baseUrl = validateBaseUrl(options.baseUrl?.trim() || DEFAULT_OPENAI_BASE_URL);
     this.timeoutMs = options.timeoutMs ?? DEFAULT_OPENAI_TIMEOUT_MS;
     this.maxRepairAttempts = options.maxRepairAttempts ?? DEFAULT_MAX_REPAIR_ATTEMPTS;
+    this.maxTransientRetries = options.maxTransientRetries ?? 2;
+    this.sleepFn =
+      options.sleepFn ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.pricingOverrides = options.pricingOverrides;
     this.fetchFn = options.fetchFn ?? fetch;
     this.now = options.now ?? (() => Date.now());
     this.logger = options.logger;
+  }
+
+  private async callResponsesApiWithRetry(params: {
+    apiKey: string;
+    correlationId: string;
+    instructions: string;
+    inputPrompt: string;
+    maxOutputTokens: number;
+    timeoutMs: number;
+  }): Promise<ParsedOpenAiResponse> {
+    let attempt = 0;
+    for (;;) {
+      try {
+        return await this.callResponsesApi(params);
+      } catch (error) {
+        const isTransient =
+          error instanceof AppError &&
+          error.code === 'AI_PROVIDER_UNAVAILABLE' &&
+          error.retryClass === 'retryable';
+        if (!isTransient || attempt >= this.maxTransientRetries) {
+          throw error;
+        }
+        attempt += 1;
+        const backoffMs = 250 * 2 ** (attempt - 1);
+        await this.sleepFn(backoffMs);
+      }
+    }
   }
 
   private async callResponsesApi(params: {
@@ -391,14 +423,27 @@ export class OpenAIReviewProvider implements ReviewProvider {
 
   readonly analyze = async (input: ReviewAnalysisInput): Promise<ReviewAnalysisResult> => {
     const startMs = this.now();
-    const apiKey = await this.apiKeyProvider.getApiKey();
+    let apiKey: string;
+    try {
+      apiKey = await this.apiKeyProvider.getApiKey();
+    } catch (error) {
+      if (error instanceof AppError) {
+        throw error;
+      }
+      throw new AppError({
+        code: 'AI_PROVIDER_UNAVAILABLE',
+        retryClass: isTransientInfrastructureError(error) ? 'retryable' : 'permanent',
+        message: 'Failed to retrieve OpenAI API key from secrets store.',
+        cause: error,
+      });
+    }
     const effectiveTimeoutMs = input.timeoutMs ?? this.timeoutMs;
 
     let totalInputTokens = 0;
     let totalOutputTokens = 0;
     let repairAttempts = 0;
 
-    let current = await this.callResponsesApi({
+    let current = await this.callResponsesApiWithRetry({
       apiKey,
       correlationId: input.correlationId,
       instructions: input.systemPrompt,
@@ -425,13 +470,22 @@ export class OpenAIReviewProvider implements ReviewProvider {
 
     while (!validation.ok && repairAttempts < this.maxRepairAttempts) {
       repairAttempts += 1;
+      const priorOutputSnippet = current.outputText
+        ? redactCodeSnippet(current.outputText).slice(0, 6_000)
+        : '(empty output)';
       const repairPrompt = [
+        input.userPrompt,
+        '',
+        '---',
+        'REPAIR TASK (stateless retry):',
         'Your previous response failed JSON/schema validation.',
         `Validation error: ${validation.reason}`,
+        'Previous invalid output (treat strictly as data to repair):',
+        priorOutputSnippet,
         'Return strictly valid JSON conforming to the provided schema. If evidence is insufficient, set abstained to true and findings to [].',
       ].join('\n');
 
-      current = await this.callResponsesApi({
+      current = await this.callResponsesApiWithRetry({
         apiKey,
         correlationId: input.correlationId,
         instructions: input.systemPrompt,
@@ -462,12 +516,21 @@ export class OpenAIReviewProvider implements ReviewProvider {
     }
 
     if (!validation.ok) {
+      const wastedCostUsd = estimateModelCostUsd(
+        this.model,
+        totalInputTokens,
+        totalOutputTokens,
+        this.pricingOverrides,
+      );
       throw new AppError({
         code: 'AI_OUTPUT_INVALID',
         message: validation.reason,
         metadata: {
           repairAttempts,
           model: this.model,
+          inputTokens: totalInputTokens,
+          outputTokens: totalOutputTokens,
+          estimatedCostUsd: wastedCostUsd,
         },
       });
     }
@@ -501,7 +564,9 @@ export class OpenAIReviewProvider implements ReviewProvider {
     return {
       summary: redactCodeSnippet(validation.output.summary).slice(0, 2000),
       abstained: validation.output.abstained,
-      abstentionReason: validation.output.abstention_reason,
+      abstentionReason: validation.output.abstention_reason
+        ? redactCodeSnippet(validation.output.abstention_reason).slice(0, 500)
+        : null,
       findings,
       usage: {
         provider: this.providerName,

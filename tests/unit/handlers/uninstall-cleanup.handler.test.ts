@@ -92,6 +92,7 @@ describe('createUninstallCleanupHandler', () => {
           eventID: 'evt-fail',
           eventName: 'MODIFY',
           dynamodb: {
+            SequenceNumber: 'seq-fail-101',
             NewImage: {
               entityType: { S: 'INSTALLATION' },
               installationId: { N: '101' },
@@ -103,6 +104,7 @@ describe('createUninstallCleanupHandler', () => {
           eventID: 'evt-ok',
           eventName: 'INSERT',
           dynamodb: {
+            SequenceNumber: 'seq-ok-202',
             NewImage: {
               entityType: { S: 'INSTALLATION' },
               installationId: { N: '202' },
@@ -114,7 +116,7 @@ describe('createUninstallCleanupHandler', () => {
     });
 
     expect(result).toEqual({
-      batchItemFailures: [{ itemIdentifier: 'evt-fail' }],
+      batchItemFailures: [{ itemIdentifier: 'seq-fail-101' }],
     });
   });
 });

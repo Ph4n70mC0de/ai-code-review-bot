@@ -316,11 +316,13 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
 
     expect(roleIds.size).toBe(5);
 
-    // 1. Webhook role: webhook secret + GSI1 Query ONLY, no SQS, no S3, no app private key or OpenAI key
+    // 1. Webhook role: webhook secret + GSI1/GSI2 Query ONLY, no SQS, no S3, no app private key or OpenAI key
     const webhookStatements = getStatementsForRole(template, webhookRole);
     const webhookSerialized = JSON.stringify(webhookStatements);
     expect(webhookSerialized).toContain('secretsmanager:GetSecretValue');
     expect(webhookSerialized).toContain('dynamodb:Query');
+    expect(webhookSerialized).toContain('GSI1');
+    expect(webhookSerialized).toContain('GSI2');
     expect(webhookSerialized).toContain(webhookSecretId);
     expect(webhookSerialized).not.toContain(privateKeySecretId);
     expect(webhookSerialized).not.toContain(openAiSecretId);
@@ -352,6 +354,7 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
     expect(workerSerialized).toContain(openAiSecretId);
     expect(workerSerialized).not.toContain(webhookSecretId);
     expect(workerSerialized).toContain('sqs:ReceiveMessage');
+    expect(workerSerialized).toContain('dynamodb:BatchGetItem');
     expect(workerSerialized).toContain('s3:GetObject');
     expect(workerSerialized).not.toContain('dynamodb:Scan');
 
@@ -381,11 +384,14 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
     }
   });
 
-  it('provisions CloudWatch alarms for webhook, queue age, DLQs, and worker health', () => {
+  it('provisions CloudWatch alarms for webhook, queue age, DLQs, worker health, and EMF application metrics', () => {
     const template = synthesizeStack();
 
     const alarms = template.findResources('AWS::CloudWatch::Alarm');
-    expect(Object.keys(alarms).length).toBeGreaterThanOrEqual(7);
+    expect(Object.keys(alarms).length).toBeGreaterThanOrEqual(16);
+    const serialized = JSON.stringify(alarms);
+    expect(serialized).toContain('WebhookSignatureFailure');
+    expect(serialized).toContain('AiEstimatedCostUsd');
   });
 
   it('provisions a CloudWatch operational dashboard covering queue depth, latency, errors, and DLQs', () => {

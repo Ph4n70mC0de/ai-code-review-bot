@@ -1,3 +1,4 @@
+import { sanitizeMarkdownText } from '../../domain/finding/output-sanitizer.js';
 import type { FindingSeverity } from '../../domain/finding/types.js';
 import type { EnrichedFinding } from '../../domain/policies/publication-policy.js';
 import type { PreparedPullRequestContext } from '../../domain/review/context.types.js';
@@ -30,6 +31,10 @@ const SEVERITY_ORDER: readonly FindingSeverity[] = [
   'low',
   'informational',
 ];
+
+function sanitizeInlinePath(filePath: string): string {
+  return filePath.replace(/[`\r\n]/g, '').slice(0, 300);
+}
 
 function capText(text: string, maxChars: number): string {
   if (text.length <= maxChars) {
@@ -219,17 +224,18 @@ export function formatCheckRunOutput(input: FormatCheckRunInput): FormattedCheck
     limitationLines.push(`- **Partial/limitation flags:** ${allLimitations.join(', ')}`);
   }
   if (aiResult.abstained && aiResult.abstentionReason) {
-    limitationLines.push(`- **AI abstention:** ${aiResult.abstentionReason}`);
+    limitationLines.push(
+      `- **AI abstention:** ${sanitizeMarkdownText(aiResult.abstentionReason, 500)}`,
+    );
   }
   if (aiResult.truncatedFilePaths.length > 0) {
-    limitationLines.push(
-      `- **Prompt-budget truncated files:** ${aiResult.truncatedFilePaths.join(', ')}`,
-    );
+    const safePaths = aiResult.truncatedFilePaths.map((p) => `\`${sanitizeInlinePath(p)}\``);
+    limitationLines.push(`- **Prompt-budget truncated files:** ${safePaths.join(', ')}`);
   }
   if (context.skippedFiles.length > 0) {
     const skippedPreview = context.skippedFiles
       .slice(0, 20)
-      .map((s) => `\`${s.path}\` (${s.reason})`)
+      .map((s) => `\`${sanitizeInlinePath(s.path)}\` (${s.reason})`)
       .join(', ');
     const remaining =
       context.skippedFiles.length > 20
@@ -273,7 +279,7 @@ export function formatCheckRunOutput(input: FormatCheckRunInput): FormattedCheck
     [
       '## Summary',
       '',
-      aiResult.summary,
+      sanitizeMarkdownText(aiResult.summary, 2000),
       '',
       '## High-priority findings',
       '',

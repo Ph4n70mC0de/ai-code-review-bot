@@ -431,8 +431,8 @@ describe('Capacity, burst, and emergency kill-switch verification (Section 16.7 
     expect(report.averageCostPerCompletedPrUsd).toBeLessThanOrEqual(0.05);
     expect(report.totalEstimatedCostUsd).toBeLessThan(150);
     expect(report.p95LatencyMs).toBeLessThan(5000);
-    // Duplicate redeliveries must never create extra GitHub Check Runs: exactly 520 + 25 = 545
-    expect(checkRunWrites).toHaveLength(545);
+    // Duplicate redeliveries must never create extra GitHub Check Runs: 520 + 25 completed + 10 skipped neutral Check Runs = 555
+    expect(checkRunWrites).toHaveLength(555);
   });
 
   it('absorbs a 50-PR burst with per-installation fairness limiting so noisy tenants do not starve normal installations', async () => {

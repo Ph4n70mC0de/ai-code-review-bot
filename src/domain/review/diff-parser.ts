@@ -59,6 +59,8 @@ export function parseUnifiedDiffPatch(patch: string | undefined): ParsedDiffPatc
     lines: DiffLine[];
     oldCursor: number;
     newCursor: number;
+    oldRemaining: number;
+    newRemaining: number;
   } | null = null;
 
   for (const rawLine of rawLines) {
@@ -89,6 +91,8 @@ export function parseUnifiedDiffPatch(patch: string | undefined): ParsedDiffPatc
         lines: [],
         oldCursor: oldStart,
         newCursor: newStart,
+        oldRemaining: oldCount,
+        newRemaining: newCount,
       };
       continue;
     }
@@ -105,8 +109,12 @@ export function parseUnifiedDiffPatch(patch: string | undefined): ParsedDiffPatc
     const content = rawLine.slice(1);
 
     if (prefix === '+') {
+      if (currentHunk.newRemaining <= 0) {
+        continue;
+      }
       const lineNum = currentHunk.newCursor;
       currentHunk.newCursor += 1;
+      currentHunk.newRemaining -= 1;
       addedLines.push(lineNum);
       changedRightLines.add(lineNum);
       commentableRightLines.add(lineNum);
@@ -117,8 +125,12 @@ export function parseUnifiedDiffPatch(patch: string | undefined): ParsedDiffPatc
         newLineNumber: lineNum,
       });
     } else if (prefix === '-') {
+      if (currentHunk.oldRemaining <= 0) {
+        continue;
+      }
       const lineNum = currentHunk.oldCursor;
       currentHunk.oldCursor += 1;
+      currentHunk.oldRemaining -= 1;
       deletedLines.push(lineNum);
       commentableLeftLines.add(lineNum);
       currentHunk.lines.push({
@@ -128,10 +140,16 @@ export function parseUnifiedDiffPatch(patch: string | undefined): ParsedDiffPatc
         newLineNumber: null,
       });
     } else if (prefix === ' ' || rawLine === '') {
+      // Bound context lines by hunk header counts so trailing newlines never create phantom lines.
+      if (currentHunk.oldRemaining <= 0 || currentHunk.newRemaining <= 0) {
+        continue;
+      }
       const oldLine = currentHunk.oldCursor;
       const newLine = currentHunk.newCursor;
       currentHunk.oldCursor += 1;
       currentHunk.newCursor += 1;
+      currentHunk.oldRemaining -= 1;
+      currentHunk.newRemaining -= 1;
       commentableLeftLines.add(oldLine);
       commentableRightLines.add(newLine);
       currentHunk.lines.push({
@@ -178,4 +196,43 @@ export function isCommentableDiffLine(
   return side === 'RIGHT'
     ? parsed.commentableRightLines.has(line)
     : parsed.commentableLeftLines.has(line);
+}
+
+/**
+ * Verifies that both endpoints of a multi-line review comment belong to the same unified diff hunk.
+ */
+export function areLinesInSameHunk(
+  parsed: ParsedDiffPatch,
+  lineStart: number,
+  lineEnd: number,
+  side: DiffSide,
+): boolean {
+  if (!Number.isInteger(lineStart) || !Number.isInteger(lineEnd) || lineStart <= 0) {
+    return false;
+  }
+  if (lineEnd < lineStart) {
+    return false;
+  }
+
+  for (const hunk of parsed.hunks) {
+    let hasStart = false;
+    let hasEnd = false;
+    for (const line of hunk.lines) {
+      const num = side === 'RIGHT' ? line.newLineNumber : line.oldLineNumber;
+      if (num === null) {
+        continue;
+      }
+      if (num === lineStart) {
+        hasStart = true;
+      }
+      if (num === lineEnd) {
+        hasEnd = true;
+      }
+      if (hasStart && hasEnd) {
+        return true;
+      }
+    }
+  }
+
+  return false;
 }

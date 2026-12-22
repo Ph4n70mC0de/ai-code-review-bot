@@ -9,6 +9,7 @@ import {
 } from '../application/webhook/outbox-reconciler.service.js';
 import { loadBaseConfig } from '../shared/config.js';
 import { createLogger } from '../shared/logger.js';
+import { createMetricsEmitter } from '../shared/metrics.js';
 
 export type ReconcilerResult = ReconcileSummary;
 
@@ -58,10 +59,12 @@ function getDefaultHandler(): () => Promise<ReconcilerResult> {
     queueUrl: getRequiredEnv('REVIEW_QUEUE_URL'),
   });
 
+  const metrics = createMetricsEmitter({ environment: baseConfig.appEnv });
   const reconcilerService = new OutboxReconcilerService({
     outboxRepository,
     publisher,
     logger,
+    metrics,
   });
 
   cachedDefaultHandler = createOutboxReconcilerHandler({ reconcilerService });

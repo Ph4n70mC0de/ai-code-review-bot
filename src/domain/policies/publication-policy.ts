@@ -89,6 +89,17 @@ function classifyByConfidence(
     };
   }
 
+  if (severity === 'informational') {
+    const infoMin = reviewProfile === 'strict' ? 0.75 : 0.8;
+    if (confidence < infoMin) {
+      return { eligible: false };
+    }
+    return {
+      eligible: true,
+      wantsInline: false,
+    };
+  }
+
   const lowSummaryMin = reviewProfile === 'strict' ? 0.75 : 0.8;
   if (confidence < lowSummaryMin) {
     return { eligible: false };

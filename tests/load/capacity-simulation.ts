@@ -101,7 +101,7 @@ export function computeCapacityReport(
   }
 
   const sortedLatencies = [...latencies].sort((a, b) => a - b);
-  const denominator = Math.max(1, revisionJobsCompleted);
+  const denominator = Math.max(1, uniquePrsCompleted);
 
   return {
     totalDeliveriesProcessed: records.length,

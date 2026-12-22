@@ -25,6 +25,7 @@ export const ALLOWED_JOB_TRANSITIONS: Readonly<Record<ReviewJobState, readonly R
       'SKIPPED',
       'FAILED_RETRYABLE',
       'FAILED_PERMANENT',
+      'PARTIAL',
       'CANCELLED',
       'SUPERSEDED',
     ],
@@ -39,7 +40,9 @@ export const ALLOWED_JOB_TRANSITIONS: Readonly<Record<ReviewJobState, readonly R
     VALIDATING: [
       'PUBLISHING',
       'COMPLETED_NO_FINDINGS',
+      'FAILED_RETRYABLE',
       'FAILED_PERMANENT',
+      'PARTIAL',
       'CANCELLED',
       'SUPERSEDED',
     ],
@@ -49,6 +52,8 @@ export const ALLOWED_JOB_TRANSITIONS: Readonly<Record<ReviewJobState, readonly R
       'PARTIAL',
       'FAILED_RETRYABLE',
       'FAILED_PERMANENT',
+      'CANCELLED',
+      'SUPERSEDED',
     ],
     FAILED_RETRYABLE: [
       'QUEUED',
@@ -110,6 +115,17 @@ export const OPERATOR_REPLAYABLE_STATES: ReadonlySet<ReviewJobState> = new Set<R
 export function canOperatorReplayState(state: ReviewJobState): boolean {
   return OPERATOR_REPLAYABLE_STATES.has(state);
 }
+
+/**
+ * Active in-flight processing states eligible for stale-lease reclamation
+ * if a worker Lambda times out or crashes mid-execution.
+ */
+export const ACTIVE_PROCESSING_STATES: ReadonlySet<ReviewJobState> = new Set<ReviewJobState>([
+  'FETCHING_CONTEXT',
+  'ANALYZING',
+  'VALIDATING',
+  'PUBLISHING',
+]);
 
 /**
  * Non-terminal states that should be cancelled when a GitHub App installation is deleted.

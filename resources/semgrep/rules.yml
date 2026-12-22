@@ -1,0 +1,73 @@
+rules:
+  - id: local.ts.dynamic-eval
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: Avoid dynamic code evaluation using eval() or new Function().
+    metadata:
+      cwe: CWE-95
+      owasp: A03:2021
+    patterns:
+      - pattern-either:
+          - pattern: eval($X)
+          - pattern: new Function(...)
+
+  - id: local.ts.child-process-shell
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: Avoid shell-backed child_process execution; use execFile/spawn with an argument array.
+    metadata:
+      cwe: CWE-78
+      owasp: A03:2021
+    patterns:
+      - pattern-either:
+          - pattern: 'child_process.exec(...)'
+          - pattern: 'child_process.execSync(...)'
+          - pattern: 'execFile(..., { ..., shell: true, ... })'
+          - pattern: 'spawn(..., { ..., shell: true, ... })'
+
+  - id: local.ts.sql-template-injection
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: Potential SQL injection via interpolated query string.
+    metadata:
+      cwe: CWE-89
+      owasp: A03:2021
+    pattern-either:
+      - pattern: '$DB.query(`...${$X}...`)'
+      - pattern: '$DB.execute(`...${$X}...`)'
+
+  - id: local.py.dynamic-eval
+    languages: [python]
+    severity: ERROR
+    message: Avoid eval() or exec() on potentially untrusted Python strings.
+    metadata:
+      cwe: CWE-95
+      owasp: A03:2021
+    pattern-either:
+      - pattern: eval($X)
+      - pattern: exec($X)
+
+  - id: local.py.subprocess-shell
+    languages: [python]
+    severity: ERROR
+    message: Avoid shell=True or os.system() in Python subprocess execution.
+    metadata:
+      cwe: CWE-78
+      owasp: A03:2021
+    pattern-either:
+      - pattern: os.system(...)
+      - pattern: subprocess.run(..., shell=True, ...)
+      - pattern: subprocess.Popen(..., shell=True, ...)
+      - pattern: subprocess.call(..., shell=True, ...)
+
+  - id: local.py.unsafe-deserialization
+    languages: [python]
+    severity: ERROR
+    message: Avoid unsafe deserialization via pickle or yaml.load without SafeLoader.
+    metadata:
+      cwe: CWE-502
+      owasp: A08:2021
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+      - pattern: yaml.unsafe_load(...)

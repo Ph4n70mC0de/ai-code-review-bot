@@ -45,11 +45,12 @@ export class BuiltInStaticAnalyzer implements StaticAnalyzer {
           if (diffLine.type !== 'add' || diffLine.newLineNumber === null) {
             continue;
           }
-          if (isCommentOnlyLine(diffLine.content, file.language)) {
-            continue;
-          }
+          const commentOnly = isCommentOnlyLine(diffLine.content, file.language);
 
           for (const rule of applicableRules) {
+            if (commentOnly && !rule.scanComments) {
+              continue;
+            }
             if (!rule.pattern.test(diffLine.content)) {
               continue;
             }

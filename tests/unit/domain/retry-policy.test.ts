@@ -102,6 +102,7 @@ describe('worker retry and backoff policy', () => {
     expect(exhaustedDecision).toEqual({
       nextState: 'FAILED_PERMANENT',
       shouldRetry: false,
+      routeToDlq: true,
       errorCode: 'GITHUB_RATE_LIMITED',
     });
   });

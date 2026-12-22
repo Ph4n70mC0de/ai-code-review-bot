@@ -1,6 +1,4 @@
-import * as path from 'node:path';
 import * as cdk from 'aws-cdk-lib';
-import * as lambda from 'aws-cdk-lib/aws-lambda';
 import { getEnvironmentConfig } from './config/environment.js';
 import { AiCodeReviewBotStack } from './stacks/ai-code-review-bot-stack.js';
 
@@ -17,5 +15,4 @@ const stackEnv: cdk.Environment = {
 new AiCodeReviewBotStack(app, `AiCodeReviewBot-${config.envName}`, {
   config,
   env: stackEnv,
-  lambdaCode: lambda.Code.fromAsset(path.resolve(import.meta.dirname, '..', 'dist')),
 });

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { CuratedLearningResourceCatalogue } from '../../src/adapters/resources/curated-learning-resource.catalogue.js';
 import { FindingValidationService } from '../../src/application/review-orchestrator/finding-validation.service.js';
+import { sanitizeMarkdownText } from '../../src/domain/finding/output-sanitizer.js';
+import { formatCheckRunOutput } from '../../src/application/publication/formatters.js';
+import { redactUntrustedText } from '../../src/shared/redaction.js';
 import type {
   PreparedPullRequestContext,
   PreparedReviewFile,
@@ -126,5 +129,66 @@ describe('finding validation security boundaries', () => {
     expect(finding?.code_example).not.toContain('```');
     expect(finding?.resource_ids).toEqual(['xss-prevention']);
     expect(finding?.resources.every((r) => r.url.startsWith('https://'))).toBe(true);
+  });
+
+  it('strips bare URLs, reference-style links, nested empty-alt links, tilde fences, and sanitizes Check Run summary/abstention', async () => {
+    const dirty = [
+      'Visit https://evil.example/phish or www.evil.example now.',
+      '[![](https://evil.example/px.gif)](https://evil.example/click)',
+      '[ref link][1]\n\n[1]: https://evil.example/ref',
+      '~~~js\nalert(1)\n~~~',
+    ].join('\n');
+    const clean = sanitizeMarkdownText(dirty);
+    expect(clean).not.toContain('https://evil.example');
+    expect(clean).not.toContain('www.evil.example');
+    expect(clean).not.toContain('~~~');
+    expect(clean).not.toContain('[1]:');
+
+    const service = new FindingValidationService({
+      resourceCatalogue: new CuratedLearningResourceCatalogue(),
+    });
+    const ctx = makeSecurityContext();
+    const validationResult = await service.validateAndSelect({
+      reviewId: 'rev-sum',
+      correlationId: 'corr-sum',
+      context: ctx,
+      candidateFindings: [],
+      isPartialReview: true,
+      abstained: true,
+    });
+
+    const formatted = formatCheckRunOutput({
+      reviewProfileVersion: '1.0.0',
+      context: ctx,
+      validationResult,
+      aiResult: {
+        status: 'partial',
+        aiStatus: 'abstained',
+        promptVersion: '1.0.0',
+        summary: 'Summary with <script>x</script> and [phish](https://evil.example)',
+        staticResult: { status: 'completed', findings: [], reports: [] },
+        staticFindings: [],
+        aiFindings: [],
+        candidateFindings: [],
+        usage: null,
+        partialReasons: [],
+        truncatedFilePaths: ['src/`evil`.ts'],
+        abstained: true,
+        abstentionReason: 'Abstained ![](https://evil.example/t.gif)',
+      },
+    });
+    expect(formatted.text).not.toContain('<script>');
+    expect(formatted.text).not.toContain('https://evil.example');
+  });
+
+  it('redacts prefixed secrets and truncated PEM private key blocks', () => {
+    const prefixedToken = 'const x = "my_ghp_1234567890abcdef1234567890";';
+    expect(redactUntrustedText(prefixedToken).text).not.toContain('1234567890abcdef');
+
+    const prefixedAws = 'const k = "key_AKIAIOSFODNN7EXAMPLE";';
+    expect(redactUntrustedText(prefixedAws).text).not.toContain('AKIAIOSFODNN7EXAMPLE');
+
+    const truncatedPem = '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAsecretbody12345';
+    expect(redactUntrustedText(truncatedPem).text).not.toContain('secretbody12345');
   });
 });

@@ -74,7 +74,14 @@ export interface OctokitLike {
         commit_id: string;
         body: string;
         event: 'COMMENT';
-        comments: Array<{ path: string; line: number; side: 'LEFT' | 'RIGHT'; body: string }>;
+        comments: Array<{
+          path: string;
+          line: number;
+          side: 'LEFT' | 'RIGHT';
+          start_line?: number;
+          start_side?: 'LEFT' | 'RIGHT';
+          body: string;
+        }>;
       }) => Promise<{ data: { id: number; html_url?: string } }>;
     };
     repos: {
@@ -103,7 +110,7 @@ export interface OctokitGitHubClientOptions {
   readonly maxFileSizeBytes?: number | undefined;
 }
 
-const DEFAULT_MAX_FILE_PAGES = 10;
+const DEFAULT_MAX_FILE_PAGES = 30;
 const DEFAULT_MAX_FILE_SIZE_BYTES = 512_000;
 const FILES_PER_PAGE = 100;
 
@@ -144,11 +151,26 @@ export class OctokitGitHubClient implements GitHubClient {
     installationId: number,
     fn: (octokit: OctokitLike) => Promise<T>,
   ): Promise<T> {
+    // Obtain token outside mapGitHubError so Secrets Manager/credential failures retain their true class.
+    const token = await this.tokenProvider.getToken(installationId);
     try {
-      const token = await this.tokenProvider.getToken(installationId);
       const octokit = this.createOctokit(token);
       return await fn(octokit);
     } catch (error) {
+      const status =
+        typeof error === 'object' && error !== null
+          ? (error as { status?: unknown }).status
+          : undefined;
+      if (status === 401 && this.tokenProvider.invalidate) {
+        this.tokenProvider.invalidate(installationId);
+        const refreshedToken = await this.tokenProvider.getToken(installationId);
+        try {
+          const refreshedOctokit = this.createOctokit(refreshedToken);
+          return await fn(refreshedOctokit);
+        } catch (retryError) {
+          throw mapGitHubError(retryError);
+        }
+      }
       throw mapGitHubError(error);
     }
   }
@@ -220,15 +242,25 @@ export class OctokitGitHubClient implements GitHubClient {
   }
 
   async getFileContent(input: RepositoryFileRef): Promise<RepositoryFileContent | null> {
-    try {
-      const token = await this.tokenProvider.getToken(input.installationId);
-      const octokit = this.createOctokit(token);
-      const response = await octokit.rest.repos.getContent({
-        owner: input.owner,
-        repo: input.repo,
-        path: input.path,
-        ref: input.ref,
-      });
+    return this.withClient(input.installationId, async (octokit) => {
+      let response: OctokitContentResponse;
+      try {
+        response = await octokit.rest.repos.getContent({
+          owner: input.owner,
+          repo: input.repo,
+          path: input.path,
+          ref: input.ref,
+        });
+      } catch (error) {
+        const status =
+          typeof error === 'object' && error !== null
+            ? (error as { status?: unknown }).status
+            : undefined;
+        if (status === 404) {
+          return null;
+        }
+        throw error;
+      }
 
       if (Array.isArray(response.data)) {
         return null;
@@ -256,16 +288,7 @@ export class OctokitGitHubClient implements GitHubClient {
         content: buffer.toString('utf8'),
         sizeBytes: buffer.byteLength,
       };
-    } catch (error) {
-      const status =
-        typeof error === 'object' && error !== null
-          ? (error as { status?: unknown }).status
-          : undefined;
-      if (status === 404) {
-        return null;
-      }
-      throw mapGitHubError(error);
-    }
+    });
   }
 
   async createOrUpdateCheckRun(input: CheckRunInput): Promise<CheckRunResult> {
@@ -321,6 +344,9 @@ export class OctokitGitHubClient implements GitHubClient {
           path: c.path,
           line: c.line,
           side: c.side,
+          ...(c.startLine !== undefined && c.startLine < c.line
+            ? { start_line: c.startLine, start_side: c.startSide ?? c.side }
+            : {}),
           body: c.body,
         })),
       });

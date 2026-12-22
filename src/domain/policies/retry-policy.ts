@@ -23,12 +23,66 @@ export interface RetryDecision {
     'FAILED_RETRYABLE' | 'FAILED_PERMANENT' | 'SUPERSEDED' | 'CANCELLED' | 'PARTIAL'
   >;
   readonly shouldRetry: boolean;
+  readonly routeToDlq?: boolean | undefined;
   readonly errorCode: string;
   readonly delaySeconds?: number | undefined;
 }
 
 const DEFAULT_BASE_DELAY_SECONDS = 15;
 const DEFAULT_MAX_DELAY_SECONDS = 900;
+
+const TRANSIENT_INFRA_ERROR_NAMES = new Set([
+  'ThrottlingException',
+  'ProvisionedThroughputExceededException',
+  'RequestLimitExceeded',
+  'InternalServerError',
+  'ServiceUnavailable',
+  'ServiceUnavailableException',
+  'TransactionConflictException',
+  'TimeoutError',
+  'NetworkingError',
+]);
+
+/**
+ * Detects transient non-AppError AWS SDK or network errors (e.g., DynamoDB throttling, 5xx).
+ */
+export function isTransientInfrastructureError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) {
+    return false;
+  }
+
+  const err = error as {
+    name?: unknown;
+    code?: unknown;
+    $retryable?: unknown;
+    $metadata?: { httpStatusCode?: unknown };
+  };
+
+  if (typeof err.name === 'string' && TRANSIENT_INFRA_ERROR_NAMES.has(err.name)) {
+    return true;
+  }
+
+  if (
+    typeof err.code === 'string' &&
+    (err.code === 'ETIMEDOUT' ||
+      err.code === 'ECONNRESET' ||
+      err.code === 'EAI_AGAIN' ||
+      err.code === 'EPIPE')
+  ) {
+    return true;
+  }
+
+  if (err.$retryable !== undefined && err.$retryable !== null) {
+    return true;
+  }
+
+  const httpStatus = err.$metadata?.httpStatusCode;
+  if (typeof httpStatus === 'number' && (httpStatus === 429 || httpStatus >= 500)) {
+    return true;
+  }
+
+  return false;
+}
 
 /**
  * Computes jittered exponential backoff delay in seconds, honoring explicit Retry-After hints.
@@ -56,6 +110,28 @@ export function classifyWorkerFailure(
   options: FailureClassificationOptions,
 ): RetryDecision {
   if (!isAppError(error)) {
+    if (isTransientInfrastructureError(error)) {
+      if (options.attempt < options.maxAttempts) {
+        return {
+          nextState: 'FAILED_RETRYABLE',
+          shouldRetry: true,
+          errorCode: 'TRANSIENT_INFRA_ERROR',
+          delaySeconds: computeRetryDelaySeconds({
+            attempt: options.attempt,
+            baseDelaySeconds: options.baseDelaySeconds,
+            maxDelaySeconds: options.maxDelaySeconds,
+            random: options.random,
+          }),
+        };
+      }
+      return {
+        nextState: 'FAILED_PERMANENT',
+        shouldRetry: false,
+        routeToDlq: true,
+        errorCode: 'TRANSIENT_INFRA_ERROR',
+      };
+    }
+
     return {
       nextState: 'FAILED_PERMANENT',
       shouldRetry: false,
@@ -87,18 +163,28 @@ export function classifyWorkerFailure(
     };
   }
 
-  if (isRetryableError(error) && options.attempt < options.maxAttempts) {
+  if (isRetryableError(error)) {
+    if (options.attempt < options.maxAttempts) {
+      return {
+        nextState: 'FAILED_RETRYABLE',
+        shouldRetry: true,
+        errorCode: error.code,
+        delaySeconds: computeRetryDelaySeconds({
+          attempt: options.attempt,
+          baseDelaySeconds: options.baseDelaySeconds,
+          maxDelaySeconds: options.maxDelaySeconds,
+          retryAfterSeconds: error.retryAfterSeconds,
+          random: options.random,
+        }),
+      };
+    }
+
+    // Return routeToDlq: true so SQS retries once more past maxReceiveCount and routes to DLQ.
     return {
-      nextState: 'FAILED_RETRYABLE',
-      shouldRetry: true,
+      nextState: 'FAILED_PERMANENT',
+      shouldRetry: false,
+      routeToDlq: true,
       errorCode: error.code,
-      delaySeconds: computeRetryDelaySeconds({
-        attempt: options.attempt,
-        baseDelaySeconds: options.baseDelaySeconds,
-        maxDelaySeconds: options.maxDelaySeconds,
-        retryAfterSeconds: error.retryAfterSeconds,
-        random: options.random,
-      }),
     };
   }
 

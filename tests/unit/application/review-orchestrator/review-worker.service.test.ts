@@ -373,7 +373,7 @@ describe('ReviewWorkerService', () => {
     });
 
     expect(result).toEqual({
-      batchItemFailures: [{ itemIdentifier: 'm-retry' }],
+      batchItemFailures: [{ itemIdentifier: 'm-retry' }, { itemIdentifier: 'm-exhausted' }],
     });
     expect(jobs.get('review#ok')?.status).toBe('COMPLETED');
     expect(jobs.get('review#retry')?.status).toBe('FAILED_RETRYABLE');

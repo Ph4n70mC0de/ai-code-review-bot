@@ -71,9 +71,9 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       config.removalPolicy === 'destroy' ? cdk.RemovalPolicy.DESTROY : cdk.RemovalPolicy.RETAIN;
     const logRetention = mapLogRetention(config.logRetentionDays);
 
-    const code =
+    const resolveLambdaCode = (name: string): lambda.Code =>
       props.lambdaCode ??
-      lambda.Code.fromAsset(path.resolve(import.meta.dirname, '..', '..', 'dist'));
+      lambda.Code.fromAsset(path.resolve(import.meta.dirname, '..', '..', 'dist', 'lambda', name));
 
     // Customer-managed KMS key with automatic rotation for DynamoDB, SQS, Secrets Manager, and S3
     const encryptionKey = new kms.Key(this, 'DataEncryptionKey', {
@@ -231,7 +231,10 @@ export class AiCodeReviewBotStack extends cdk.Stack {
     webhookRole.addToPolicy(
       new iam.PolicyStatement({
         actions: ['dynamodb:Query'],
-        resources: [`${this.reviewJobsTable.tableArn}/index/GSI1`],
+        resources: [
+          `${this.reviewJobsTable.tableArn}/index/GSI1`,
+          `${this.reviewJobsTable.tableArn}/index/GSI2`,
+        ],
       }),
     );
     webhookRole.addToPolicy(
@@ -243,8 +246,8 @@ export class AiCodeReviewBotStack extends cdk.Stack {
 
     const webhookFunction = new lambda.Function(this, 'WebhookFunction', {
       runtime: lambda.Runtime.NODEJS_22_X,
-      handler: 'handlers/webhook.handler.handler',
-      code,
+      handler: 'index.handler',
+      code: resolveLambdaCode('webhook'),
       role: webhookRole,
       logGroup: webhookLogGroup,
       timeout: cdk.Duration.seconds(config.webhookLambdaTimeoutSeconds),
@@ -286,8 +289,8 @@ export class AiCodeReviewBotStack extends cdk.Stack {
 
     const outboxDispatcherFunction = new lambda.Function(this, 'OutboxDispatcherFunction', {
       runtime: lambda.Runtime.NODEJS_22_X,
-      handler: 'handlers/outbox-dispatcher.handler.handler',
-      code,
+      handler: 'index.handler',
+      code: resolveLambdaCode('outbox-dispatcher'),
       role: outboxDispatcherRole,
       logGroup: outboxDispatcherLogGroup,
       timeout: cdk.Duration.seconds(config.outboxDispatcherTimeoutSeconds),
@@ -357,8 +360,8 @@ export class AiCodeReviewBotStack extends cdk.Stack {
 
     const outboxReconcilerFunction = new lambda.Function(this, 'OutboxReconcilerFunction', {
       runtime: lambda.Runtime.NODEJS_22_X,
-      handler: 'handlers/outbox-reconciler.handler.handler',
-      code,
+      handler: 'index.handler',
+      code: resolveLambdaCode('outbox-reconciler'),
       role: outboxReconcilerRole,
       logGroup: outboxReconcilerLogGroup,
       timeout: cdk.Duration.seconds(config.outboxReconcilerTimeoutSeconds),
@@ -398,6 +401,7 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       new iam.PolicyStatement({
         actions: [
           'dynamodb:GetItem',
+          'dynamodb:BatchGetItem',
           'dynamodb:PutItem',
           'dynamodb:UpdateItem',
           'dynamodb:Query',
@@ -431,11 +435,15 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       APP_ENV: config.envName,
       LOG_LEVEL: 'info',
       TABLE_NAME: this.reviewJobsTable.tableName,
+      REVIEW_QUEUE_URL: this.reviewQueue.queueUrl,
       GITHUB_APP_PRIVATE_KEY_SECRET_ARN: githubAppPrivateKeySecret.secretArn,
       OPENAI_API_KEY_SECRET_ARN: openAiApiKeySecret.secretArn,
       OPENAI_MODEL: config.openaiModel,
       ENABLE_AI_ANALYSIS: 'true',
       ENABLE_INLINE_PUBLICATION: 'true',
+      MAX_COST_PER_REVIEW_USD: '0.05',
+      MAX_WEEKLY_BUDGET_USD: '150',
+      MAX_REVIEWS_PER_INSTALLATION_PER_HOUR: '30',
     };
     if (this.artifactsBucket) {
       workerEnvironment['ARTIFACTS_BUCKET_NAME'] = this.artifactsBucket.bucketName;
@@ -443,8 +451,8 @@ export class AiCodeReviewBotStack extends cdk.Stack {
 
     const reviewWorkerFunction = new lambda.Function(this, 'ReviewWorkerFunction', {
       runtime: lambda.Runtime.NODEJS_22_X,
-      handler: 'handlers/review-worker.handler.handler',
-      code,
+      handler: 'index.handler',
+      code: resolveLambdaCode('review-worker'),
       role: reviewWorkerRole,
       logGroup: reviewWorkerLogGroup,
       timeout: cdk.Duration.seconds(config.workerLambdaTimeoutSeconds),
@@ -500,8 +508,8 @@ export class AiCodeReviewBotStack extends cdk.Stack {
 
     const uninstallCleanupFunction = new lambda.Function(this, 'UninstallCleanupFunction', {
       runtime: lambda.Runtime.NODEJS_22_X,
-      handler: 'handlers/uninstall-cleanup.handler.handler',
-      code,
+      handler: 'index.handler',
+      code: resolveLambdaCode('uninstall-cleanup'),
       role: uninstallCleanupRole,
       logGroup: uninstallCleanupLogGroup,
       timeout: cdk.Duration.seconds(60),
@@ -629,6 +637,88 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       evaluationPeriods: 1,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
       alarmDescription: 'Review worker Lambda throttled',
+    });
+
+    new cloudwatch.Alarm(this, 'OutboxDispatcherErrorsAlarm', {
+      metric: outboxDispatcherFunction.metricErrors({ period: cdk.Duration.minutes(5) }),
+      threshold: 3,
+      evaluationPeriods: 1,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'Outbox dispatcher Lambda errors exceeded threshold',
+    });
+
+    new cloudwatch.Alarm(this, 'OutboxReconcilerErrorsAlarm', {
+      metric: outboxReconcilerFunction.metricErrors({ period: cdk.Duration.minutes(5) }),
+      threshold: 3,
+      evaluationPeriods: 1,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'Outbox reconciler Lambda errors exceeded threshold',
+    });
+
+    // Application-level EMF custom metric alarms (Section 18.3)
+    const appMetric = (metricName: string, statistic = 'Sum', periodMinutes = 5) =>
+      new cloudwatch.Metric({
+        namespace: 'AiCodeReviewBot',
+        metricName,
+        dimensionsMap: { Environment: config.envName },
+        statistic,
+        period: cdk.Duration.minutes(periodMinutes),
+      });
+
+    new cloudwatch.Alarm(this, 'WebhookSignatureFailureAlarm', {
+      metric: appMetric('WebhookSignatureFailure'),
+      threshold: 10,
+      evaluationPeriods: 1,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'Spike in rejected webhook deliveries with invalid HMAC signatures',
+    });
+
+    new cloudwatch.Alarm(this, 'AiProviderErrorsAlarm', {
+      metric: appMetric('AiProviderError'),
+      threshold: 5,
+      evaluationPeriods: 1,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'Elevated AI provider errors or invalid outputs',
+    });
+
+    new cloudwatch.Alarm(this, 'AiProviderRateLimitAlarm', {
+      metric: appMetric('AiProviderRateLimited'),
+      threshold: 5,
+      evaluationPeriods: 1,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'AI provider rate limiting detected',
+    });
+
+    new cloudwatch.Alarm(this, 'GitHubRateLimitAlarm', {
+      metric: appMetric('GitHubRateLimited'),
+      threshold: 5,
+      evaluationPeriods: 1,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'GitHub API primary or secondary rate limiting detected',
+    });
+
+    new cloudwatch.Alarm(this, 'HighFindingsPerReviewAlarm', {
+      metric: appMetric('FindingsPublished', 'Average', 15),
+      threshold: 15,
+      evaluationPeriods: 2,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'Abnormally high average findings published per review',
+    });
+
+    new cloudwatch.Alarm(this, 'OutboxDeadLetteredAlarm', {
+      metric: appMetric('OutboxDeadLettered'),
+      threshold: 1,
+      evaluationPeriods: 1,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'Outbox reconciler dead-lettered a poison item after max attempts',
+    });
+
+    new cloudwatch.Alarm(this, 'WeeklySpendAlarm', {
+      metric: appMetric('AiEstimatedCostUsd', 'Sum', 1440),
+      threshold: 120,
+      evaluationPeriods: 1,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      alarmDescription: 'Daily AI estimated spend reached warning threshold toward weekly budget',
     });
 
     // CloudWatch Operational Dashboard (Section 18.2)
@@ -781,6 +871,17 @@ export class AiCodeReviewBotStack extends cdk.Stack {
             period: cdk.Duration.minutes(5),
           }),
         ],
+      }),
+      new cloudwatch.GraphWidget({
+        title: 'Application Outcomes & Spend (EMF)',
+        width: 24,
+        left: [
+          appMetric('WebhookAccepted', 'Sum', 5),
+          appMetric('WebhookSignatureFailure', 'Sum', 5),
+          appMetric('ReviewJobCompleted', 'Sum', 5),
+          appMetric('ReviewJobPartial', 'Sum', 5),
+        ],
+        right: [appMetric('AiEstimatedCostUsd', 'Sum', 60)],
       }),
     );
 

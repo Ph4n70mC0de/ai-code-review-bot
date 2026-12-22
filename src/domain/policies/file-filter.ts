@@ -203,8 +203,19 @@ function isGeneratedOrMinifiedPath(normalizedPath: string): boolean {
     lower.endsWith('.min.js') ||
     lower.endsWith('.min.css') ||
     lower.endsWith('.bundle.js') ||
-    lower.endsWith('.map')
+    lower.endsWith('.map') ||
+    lower.includes('.generated.') ||
+    lower.includes('.pb.') ||
+    lower.endsWith('.g.ts')
   );
+}
+
+function matchesExcludedPrefix(normalizedPath: string, rawPrefix: string): boolean {
+  const prefix = rawPrefix.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (prefix.length === 0) {
+    return false;
+  }
+  return normalizedPath === prefix || normalizedPath.startsWith(`${prefix}/`);
 }
 
 function computePriorityScore(file: FileCandidateInput): number {
@@ -238,9 +249,7 @@ export function evaluateChangedFile(
   }
 
   const normalized = file.filename.replace(/\\/g, '/');
-  if (
-    policy.excludedPathPrefixes.some((prefix) => normalized.startsWith(prefix.replace(/\\/g, '/')))
-  ) {
+  if (policy.excludedPathPrefixes.some((prefix) => matchesExcludedPrefix(normalized, prefix))) {
     return { eligible: false, reason: 'excluded_by_config' };
   }
 

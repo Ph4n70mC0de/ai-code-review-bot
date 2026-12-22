@@ -34,7 +34,7 @@ function isCompatibleCwe(a: ValidatedFinding, b: ValidatedFinding): boolean {
 }
 
 function areOverlappingFindings(a: ValidatedFinding, b: ValidatedFinding): boolean {
-  if (a.finding_id === b.finding_id) {
+  if (a.finding_id === b.finding_id && a.path === b.path && a.side === b.side) {
     return true;
   }
 

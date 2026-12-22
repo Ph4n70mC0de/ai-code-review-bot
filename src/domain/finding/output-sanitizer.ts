@@ -1,8 +1,13 @@
 import { redactCodeSnippet } from '../../shared/redaction.js';
 
 const MARKDOWN_IMAGE_PATTERN = /!\[([^\]]*)\]\([^)]*\)/g;
-const MARKDOWN_LINK_PATTERN = /\[([^\]]+)\]\([^)]*\)/g;
+const MARKDOWN_LINK_PATTERN = /\[([^\]]*)\]\([^)]*\)/g;
+const MARKDOWN_REF_IMAGE_PATTERN = /!\[([^\]]*)\]\s*\[[^\]]*\]/g;
+const MARKDOWN_REF_LINK_PATTERN = /\[([^\]]*)\]\s*\[[^\]]*\]/g;
+const MARKDOWN_REF_DEF_PATTERN = /^\s*\[[^\]]+\]:\s*\S+.*$/gm;
+const BARE_URL_PATTERN = /\b(?:https?:\/\/|www\.)\S+/gi;
 const TRIPLE_BACKTICK_PATTERN = /```/g;
+const TRIPLE_TILDE_PATTERN = /~~~/g;
 
 function stripControlChars(input: string): string {
   let result = '';
@@ -15,18 +20,37 @@ function stripControlChars(input: string): string {
   return result;
 }
 
+function stripMarkdownLinksAndUrls(input: string): string {
+  let current = input;
+  // Iteratively strip nested image/link wrappers such as [![](https://...)](https://...).
+  for (let i = 0; i < 4; i += 1) {
+    const next = current
+      .replace(MARKDOWN_IMAGE_PATTERN, '$1')
+      .replace(MARKDOWN_LINK_PATTERN, '$1')
+      .replace(MARKDOWN_REF_IMAGE_PATTERN, '$1')
+      .replace(MARKDOWN_REF_LINK_PATTERN, '$1');
+    if (next === current) {
+      break;
+    }
+    current = next;
+  }
+
+  return current
+    .replace(MARKDOWN_REF_DEF_PATTERN, '')
+    .replace(BARE_URL_PATTERN, '[external-url-removed]');
+}
+
 /**
- * Redacts secrets, strips unsafe HTML/Markdown links, neutralizes code-fence breakouts,
- * and caps length for safe GitHub Markdown prose rendering.
+ * Redacts secrets, strips unsafe HTML/Markdown links and bare URLs, neutralizes code-fence
+ * breakouts, and caps length for safe GitHub Markdown prose rendering.
  */
 export function sanitizeMarkdownText(input: string, maxLength?: number): string {
   const redacted = redactCodeSnippet(input);
-  const cleaned = stripControlChars(redacted)
-    .replace(MARKDOWN_IMAGE_PATTERN, '$1')
-    .replace(MARKDOWN_LINK_PATTERN, '$1')
+  const cleaned = stripMarkdownLinksAndUrls(stripControlChars(redacted))
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(TRIPLE_BACKTICK_PATTERN, '` ` `')
+    .replace(TRIPLE_TILDE_PATTERN, '~ ~ ~')
     .trim();
 
   if (maxLength !== undefined && cleaned.length > maxLength) {
@@ -52,7 +76,10 @@ export function sanitizeCodeExample(input: string | null, maxLength = 2000): str
   }
 
   const redacted = redactCodeSnippet(input);
-  const cleaned = stripControlChars(redacted).replace(TRIPLE_BACKTICK_PATTERN, '` ` `').trim();
+  const cleaned = stripControlChars(redacted)
+    .replace(TRIPLE_BACKTICK_PATTERN, '` ` `')
+    .replace(TRIPLE_TILDE_PATTERN, '~ ~ ~')
+    .trim();
 
   if (cleaned.length === 0) {
     return null;

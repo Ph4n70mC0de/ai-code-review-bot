@@ -7,11 +7,17 @@ import type {
 } from '../../../../src/application/webhook/ports.js';
 import { createLogger } from '../../../../src/shared/logger.js';
 
-function makeOutboxInsertRecord(eventId: string, reviewId: string, outboxId: string) {
+function makeOutboxInsertRecord(
+  eventId: string,
+  reviewId: string,
+  outboxId: string,
+  sequenceNumber?: string,
+) {
   return {
     eventID: eventId,
     eventName: 'INSERT' as const,
     dynamodb: {
+      ...(sequenceNumber !== undefined ? { SequenceNumber: sequenceNumber } : {}),
       NewImage: {
         entityType: { S: 'OUTBOX' },
         outboxId: { S: outboxId },
@@ -67,9 +73,9 @@ describe('OutboxDispatcherService', () => {
 
     const result = await service.dispatchBatch({
       Records: [
-        makeOutboxInsertRecord('evt-1', 'rev-ok-1', 'outbox#rev-ok-1'),
-        makeOutboxInsertRecord('evt-2', 'rev-fail', 'outbox#rev-fail'),
-        makeOutboxInsertRecord('evt-3', 'rev-ok-2', 'outbox#rev-ok-2'),
+        makeOutboxInsertRecord('evt-1', 'rev-ok-1', 'outbox#rev-ok-1', 'seq-1'),
+        makeOutboxInsertRecord('evt-2', 'rev-fail', 'outbox#rev-fail', 'seq-2'),
+        makeOutboxInsertRecord('evt-3', 'rev-ok-2', 'outbox#rev-ok-2', 'seq-3'),
         {
           eventID: 'evt-4',
           eventName: 'MODIFY',
@@ -81,7 +87,7 @@ describe('OutboxDispatcherService', () => {
     expect(published.map((m) => m.reviewId)).toEqual(['rev-ok-1', 'rev-ok-2']);
     expect(marked).toEqual(['outbox#rev-ok-1', 'outbox#rev-ok-2']);
     expect(result).toEqual({
-      batchItemFailures: [{ itemIdentifier: 'evt-2' }],
+      batchItemFailures: [{ itemIdentifier: 'seq-2' }],
     });
   });
 });

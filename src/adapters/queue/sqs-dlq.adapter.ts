@@ -11,6 +11,7 @@ import type { ReviewQueueMessage } from '../../application/webhook/ports.js';
 export interface SqsDlqAdapterOptions {
   readonly dlqUrl: string;
   readonly mainQueueUrl: string;
+  readonly waitTimeSeconds?: number | undefined;
   readonly sqsClient?: Pick<SQSClient, 'send'> | undefined;
 }
 
@@ -20,11 +21,13 @@ export interface SqsDlqAdapterOptions {
 export class SqsDlqAdapter implements DlqQueueAdapter {
   private readonly dlqUrl: string;
   private readonly mainQueueUrl: string;
+  private readonly waitTimeSeconds: number;
   private readonly sqsClient: Pick<SQSClient, 'send'>;
 
   constructor(options: SqsDlqAdapterOptions) {
     this.dlqUrl = options.dlqUrl;
     this.mainQueueUrl = options.mainQueueUrl;
+    this.waitTimeSeconds = options.waitTimeSeconds ?? 1;
     this.sqsClient = options.sqsClient ?? new SQSClient({});
   }
 
@@ -39,7 +42,7 @@ export class SqsDlqAdapter implements DlqQueueAdapter {
         new ReceiveMessageCommand({
           QueueUrl: this.dlqUrl,
           MaxNumberOfMessages: chunkSize,
-          WaitTimeSeconds: 0,
+          WaitTimeSeconds: this.waitTimeSeconds,
           VisibilityTimeout: 60,
           MessageSystemAttributeNames: ['ApproximateReceiveCount', 'SentTimestamp'],
         }),
@@ -86,7 +89,7 @@ export class SqsDlqAdapter implements DlqQueueAdapter {
         });
       }
 
-      if (!addedNew || batch.length < chunkSize) {
+      if (!addedNew) {
         break;
       }
     }

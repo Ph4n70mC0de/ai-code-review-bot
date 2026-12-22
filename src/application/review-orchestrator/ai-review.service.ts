@@ -1,25 +1,32 @@
 import type { CandidateFinding } from '../../domain/finding/types.js';
-import type { CostBudgetTracker } from '../../domain/policies/operational-controls.js';
 import type { PreparedPullRequestContext } from '../../domain/review/context.types.js';
 import { getReviewPromptDefinition } from '../../prompts/prompt-versions.js';
 import { isAppError } from '../../shared/errors.js';
 import type { Logger } from '../../shared/logger.js';
+import type { MetricsEmitter } from '../../shared/metrics.js';
 import { DEFAULT_MAX_INPUT_TOKENS, buildReviewPrompt } from './prompt-builder.js';
 import type { ReviewProvider, ReviewUsageMetrics } from './review-provider.port.js';
 import type { StaticAnalysisResult, StaticAnalyzer } from './scanner.port.js';
 
 const DEFAULT_MAX_OUTPUT_TOKENS = 4096;
 
+export interface BudgetTrackerPort {
+  recordCost(costUsd: number, nowMs?: number): void | Promise<void>;
+  getRollingSpendUsd(nowMs?: number): number | Promise<number>;
+  isBudgetExceeded(nowMs?: number): boolean | Promise<boolean>;
+}
+
 export interface AiReviewServiceOptions {
   readonly staticAnalyzer: StaticAnalyzer;
   readonly reviewProvider: ReviewProvider;
   readonly logger?: Logger | undefined;
+  readonly metrics?: MetricsEmitter | undefined;
   readonly defaultMaxInputTokens?: number | undefined;
   readonly defaultMaxOutputTokens?: number | undefined;
   readonly maxEstimatedCostUsd?: number | undefined;
   readonly allowPartialFallbackOnAiFailure?: boolean | undefined;
   readonly aiAnalysisEnabled?: boolean | undefined;
-  readonly budgetTracker?: CostBudgetTracker | undefined;
+  readonly budgetTracker?: BudgetTrackerPort | undefined;
 }
 
 export interface ExecuteAiReviewInput {
@@ -55,6 +62,8 @@ export interface ExecuteAiReviewResult {
   readonly truncatedFilePaths: readonly string[];
   readonly abstained: boolean;
   readonly abstentionReason: string | null;
+  readonly scannerDurationMs?: number | undefined;
+  readonly aiDurationMs?: number | undefined;
 }
 
 function appendUniqueReason(reasons: string[], reason: string): void {
@@ -71,17 +80,19 @@ export class AiReviewService {
   private readonly staticAnalyzer: StaticAnalyzer;
   private readonly reviewProvider: ReviewProvider;
   private readonly logger: Logger | undefined;
+  private readonly metrics: MetricsEmitter | undefined;
   private readonly defaultMaxInputTokens: number;
   private readonly defaultMaxOutputTokens: number;
   private readonly maxEstimatedCostUsd: number | undefined;
   private readonly allowPartialFallbackOnAiFailure: boolean;
   private readonly aiAnalysisEnabled: boolean;
-  private readonly budgetTracker: CostBudgetTracker | undefined;
+  private readonly budgetTracker: BudgetTrackerPort | undefined;
 
   constructor(options: AiReviewServiceOptions) {
     this.staticAnalyzer = options.staticAnalyzer;
     this.reviewProvider = options.reviewProvider;
     this.logger = options.logger;
+    this.metrics = options.metrics;
     this.defaultMaxInputTokens = options.defaultMaxInputTokens ?? DEFAULT_MAX_INPUT_TOKENS;
     this.defaultMaxOutputTokens = options.defaultMaxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
     this.maxEstimatedCostUsd = options.maxEstimatedCostUsd;
@@ -101,6 +112,7 @@ export class AiReviewService {
       correlationId: input.correlationId,
       files: input.context.files,
     });
+    const scannerDurationMs = staticResult.reports.reduce((acc, r) => acc + r.durationMs, 0);
 
     const partialReasons = [...input.context.partialReasons];
     if (staticResult.status !== 'completed') {
@@ -122,6 +134,8 @@ export class AiReviewService {
         truncatedFilePaths: [],
         abstained: false,
         abstentionReason: null,
+        scannerDurationMs,
+        aiDurationMs: 0,
       };
     }
 
@@ -148,15 +162,18 @@ export class AiReviewService {
         truncatedFilePaths: [],
         abstained: false,
         abstentionReason: null,
+        scannerDurationMs,
+        aiDurationMs: 0,
       };
     }
 
-    if (this.budgetTracker?.isBudgetExceeded()) {
+    if (this.budgetTracker && (await this.budgetTracker.isBudgetExceeded())) {
       appendUniqueReason(partialReasons, 'weekly_budget_kill_switch');
+      const rollingSpend = await this.budgetTracker.getRollingSpendUsd();
       this.logger?.warn('AI analysis skipped because rolling weekly budget ceiling was reached', {
         review_id: input.reviewId,
         correlation_id: input.correlationId,
-        rolling_spend_usd: this.budgetTracker.getRollingSpendUsd(),
+        rolling_spend_usd: rollingSpend,
         static_findings_count: staticResult.findings.length,
       });
 
@@ -175,6 +192,8 @@ export class AiReviewService {
         truncatedFilePaths: [],
         abstained: false,
         abstentionReason: null,
+        scannerDurationMs,
+        aiDurationMs: 0,
       };
     }
 
@@ -229,7 +248,18 @@ export class AiReviewService {
         maxOutputTokens,
       });
 
-      this.budgetTracker?.recordCost(aiResult.usage.estimatedCostUsd);
+      if (this.budgetTracker) {
+        await this.budgetTracker.recordCost(aiResult.usage.estimatedCostUsd);
+      }
+
+      this.metrics?.emit(
+        [
+          { name: 'AiTokensTotal', value: aiResult.usage.totalTokens, unit: 'Count' },
+          { name: 'AiEstimatedCostUsd', value: aiResult.usage.estimatedCostUsd, unit: 'None' },
+          { name: 'AiLatencyMs', value: aiResult.usage.durationMs, unit: 'Milliseconds' },
+        ],
+        { provider: aiResult.usage.provider, model: aiResult.usage.model },
+      );
 
       if (
         maxEstimatedCostUsd !== undefined &&
@@ -279,10 +309,21 @@ export class AiReviewService {
         truncatedFilePaths: builtPrompt.truncatedFilePaths,
         abstained: aiResult.abstained,
         abstentionReason: aiResult.abstentionReason,
+        scannerDurationMs,
+        aiDurationMs: aiResult.usage.durationMs,
       };
     } catch (error) {
       if (isAppError(error) && error.code === 'AI_PROVIDER_RATE_LIMITED') {
         throw error;
+      }
+
+      if (
+        isAppError(error) &&
+        error.code === 'AI_OUTPUT_INVALID' &&
+        typeof error.metadata?.['estimatedCostUsd'] === 'number' &&
+        this.budgetTracker
+      ) {
+        await this.budgetTracker.recordCost(error.metadata['estimatedCostUsd']);
       }
 
       if (
@@ -295,6 +336,7 @@ export class AiReviewService {
         const partialReason =
           error.code === 'AI_OUTPUT_INVALID' ? 'ai_output_invalid' : 'ai_provider_unavailable';
         appendUniqueReason(partialReasons, partialReason);
+        this.metrics?.increment('AiProviderError', 1, { error_code: error.code });
 
         this.logger?.warn('AI provider failed; returning deterministic static findings only', {
           review_id: input.reviewId,
@@ -319,6 +361,8 @@ export class AiReviewService {
           truncatedFilePaths: builtPrompt.truncatedFilePaths,
           abstained: false,
           abstentionReason: null,
+          scannerDurationMs,
+          aiDurationMs: 0,
         };
       }
 

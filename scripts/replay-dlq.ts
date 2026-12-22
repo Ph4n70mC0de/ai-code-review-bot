@@ -51,6 +51,10 @@ export function parseReplayCliArgs(
         if (next === 'inspect' || next === 'replay') {
           mode = next;
           i += 1;
+        } else {
+          throw new Error(
+            `Invalid --mode value: "${String(next)}". Expected "inspect" or "replay".`,
+          );
         }
         break;
       case '--dlq-url':
@@ -74,9 +78,12 @@ export function parseReplayCliArgs(
       case '--max-messages':
         if (next !== undefined) {
           const parsed = Number(next);
-          if (Number.isInteger(parsed) && parsed > 0) {
-            maxMessages = parsed;
+          if (!Number.isInteger(parsed) || parsed <= 0) {
+            throw new Error(
+              `Invalid --max-messages value: "${next}". Expected a positive integer.`,
+            );
           }
+          maxMessages = parsed;
           i += 1;
         }
         break;
@@ -89,9 +96,12 @@ export function parseReplayCliArgs(
       case '--installation-id':
         if (next !== undefined) {
           const parsed = Number(next);
-          if (Number.isInteger(parsed) && parsed > 0) {
-            installationIdFilter = parsed;
+          if (!Number.isInteger(parsed) || parsed <= 0) {
+            throw new Error(
+              `Invalid --installation-id value: "${next}". Expected a positive integer.`,
+            );
           }
+          installationIdFilter = parsed;
           i += 1;
         }
         break;
@@ -140,9 +150,10 @@ export function parseReplayCliArgs(
 }
 
 export async function runReplayCli(config: ReplayCliConfig): Promise<DlqReplayReport> {
-  if (!config.dlqUrl || !config.queueUrl || !config.tableName) {
+  const requiresQueueUrl = config.mode === 'replay' && !config.dryRun;
+  if (!config.dlqUrl || !config.tableName || (requiresQueueUrl && !config.queueUrl)) {
     throw new Error(
-      'Missing required configuration: provide --dlq-url (or REVIEW_DLQ_URL), --queue-url (or REVIEW_QUEUE_URL), and --table-name (or TABLE_NAME).',
+      'Missing required configuration: provide --dlq-url (or REVIEW_DLQ_URL), --table-name (or TABLE_NAME), and --queue-url (or REVIEW_QUEUE_URL) for live replay.',
     );
   }
 
@@ -153,7 +164,7 @@ export async function runReplayCli(config: ReplayCliConfig): Promise<DlqReplayRe
   });
   const queue = new SqsDlqAdapter({
     dlqUrl: config.dlqUrl,
-    mainQueueUrl: config.queueUrl,
+    mainQueueUrl: config.queueUrl ?? '',
   });
   const logger = createLogger({ level: 'info' });
   const service = new DlqReplayService({ queue, repository, logger });

@@ -7,6 +7,7 @@ import { WebhookIngestionService } from '../application/webhook/webhook-ingestio
 import { loadBaseConfig } from '../shared/config.js';
 import { isAppError, toExternalErrorPayload } from '../shared/errors.js';
 import { createLogger, type Logger } from '../shared/logger.js';
+import { createMetricsEmitter } from '../shared/metrics.js';
 
 export interface HttpApiGatewayEventV2 {
   routeKey?: string | undefined;
@@ -120,11 +121,13 @@ function getDefaultHandler(): (event: HttpApiGatewayEventV2) => Promise<HttpApiG
     secretArn: getRequiredEnv('GITHUB_WEBHOOK_SECRET_ARN'),
   });
 
+  const metrics = createMetricsEmitter({ environment: baseConfig.appEnv });
   const ingestionService = new WebhookIngestionService({
     secretProvider,
     repository,
     reviewProfileVersion: baseConfig.reviewProfileVersion,
     logger,
+    metrics,
   });
 
   cachedDefaultHandler = createWebhookHandler({ ingestionService, logger });

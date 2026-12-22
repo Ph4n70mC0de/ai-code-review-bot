@@ -35,6 +35,7 @@ const FALLBACK_TOKEN_TTL_MS = 45 * 60 * 1000;
 
 async function defaultMintToken(
   input: GitHubAppCredentials & { readonly installationId: number },
+  nowMs: number = Date.now(),
 ): Promise<MintedInstallationToken> {
   const auth = createAppAuth({
     appId: input.appId,
@@ -49,7 +50,7 @@ async function defaultMintToken(
   const expiresAt =
     'expiresAt' in result && typeof result.expiresAt === 'string'
       ? result.expiresAt
-      : new Date(Date.now() + FALLBACK_TOKEN_TTL_MS).toISOString();
+      : new Date(nowMs + FALLBACK_TOKEN_TTL_MS).toISOString();
 
   return {
     token: result.token,
@@ -69,7 +70,8 @@ export class CachedOctokitInstallationTokenProvider implements InstallationToken
 
   constructor(options: CachedOctokitInstallationTokenProviderOptions) {
     this.credentialsProvider = options.credentialsProvider;
-    this.mintToken = options.mintInstallationToken ?? defaultMintToken;
+    this.mintToken =
+      options.mintInstallationToken ?? ((input) => defaultMintToken(input, this.now()));
     this.refreshBufferMs = options.refreshBufferMs ?? DEFAULT_REFRESH_BUFFER_MS;
     this.now = options.now ?? (() => Date.now());
   }

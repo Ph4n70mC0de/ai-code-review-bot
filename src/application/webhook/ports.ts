@@ -24,6 +24,8 @@ export interface EnqueueReviewInput {
   readonly reviewProfileVersion: string;
   readonly receivedAt: string;
   readonly deliveryTtlEpochSeconds: number;
+  readonly checkRunId?: number | undefined;
+  readonly publicationVersion?: string | undefined;
 }
 
 export interface RecordDeliveryOnlyInput {
@@ -57,13 +59,33 @@ export interface UpdateInstallationRepositoriesInput {
 
 export interface WebhookIngestionRepository {
   getInstallationStatus(installationId: number): Promise<InstallationStatus | null>;
+  isRepositoryEnabled?(installationId: number, repositoryId: number): Promise<boolean>;
+  getJobStatus?(reviewId: string): Promise<string | null>;
+  findLatestJobByHeadSha?(
+    installationId: number,
+    repositoryId: number,
+    headSha: string,
+  ): Promise<{ readonly pullNumber: number; readonly baseSha: string } | null>;
   upsertInstallation(record: InstallationRecord): Promise<void>;
+  recordDeliveryAndUpsertInstallation?(
+    input: RecordDeliveryOnlyInput & {
+      readonly installation: InstallationRecord;
+      readonly initialRepositories?: readonly RepositoryInstallationRef[] | undefined;
+      readonly deletedTtlEpochSeconds?: number | undefined;
+    },
+  ): Promise<'recorded' | 'duplicate'>;
   updateInstallationRepositories(input: UpdateInstallationRepositoriesInput): Promise<void>;
   recordDeliveryOnly(input: RecordDeliveryOnlyInput): Promise<'recorded' | 'duplicate'>;
   recordDeliveryAndEnqueueReview(
     input: EnqueueReviewInput,
   ): Promise<RecordDeliveryAndEnqueueResult>;
   cancelPendingJobsForPullRequest(input: CancelPullRequestJobsInput): Promise<number>;
+  cancelPendingJobsForRepository?(input: {
+    readonly installationId: number;
+    readonly repositoryId: number;
+    readonly reason: string;
+    readonly updatedAt: string;
+  }): Promise<number>;
 }
 
 export interface ReviewQueueMessage {
@@ -79,6 +101,8 @@ export interface ReviewQueueMessage {
   readonly baseSha: string;
   readonly reviewProfileVersion: string;
   readonly enqueuedAt: string;
+  readonly checkRunId?: number | undefined;
+  readonly publicationVersion?: string | undefined;
 }
 
 export interface PendingOutboxItem {
@@ -89,8 +113,9 @@ export interface PendingOutboxItem {
 }
 
 export interface OutboxRepository {
-  markDispatched(outboxId: string, dispatchedAt: string): Promise<void>;
+  markDispatched(outboxId: string, dispatchedAt: string, ttlEpochSeconds?: number): Promise<void>;
   incrementAttempt(outboxId: string, attemptedAt: string): Promise<void>;
+  markDeadLettered?(outboxId: string, failedAt: string, reason: string): Promise<void>;
   listPendingOutboxItems(createdBeforeIso: string, limit: number): Promise<PendingOutboxItem[]>;
 }
 

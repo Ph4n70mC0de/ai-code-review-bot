@@ -111,7 +111,19 @@ export class PrContextService {
     this.budgetPolicy = deps.budgetPolicy ?? DEFAULT_PR_CONTEXT_BUDGET;
   }
 
-  async prepareContext(message: ReviewQueueMessage): Promise<PreparePrContextResult> {
+  async prepareContext(
+    message: ReviewQueueMessage,
+    overrides?: {
+      readonly fileFilterOverrides?: Partial<FileFilterPolicy> | undefined;
+      readonly budgetOverrides?: Partial<PrContextBudgetPolicy> | undefined;
+    },
+  ): Promise<PreparePrContextResult> {
+    const activeFileFilter: FileFilterPolicy = overrides?.fileFilterOverrides
+      ? { ...this.fileFilterPolicy, ...overrides.fileFilterOverrides }
+      : this.fileFilterPolicy;
+    const activeBudget: PrContextBudgetPolicy = overrides?.budgetOverrides
+      ? { ...this.budgetPolicy, ...overrides.budgetOverrides }
+      : this.budgetPolicy;
     const { owner, repo } = parseRepositoryFullName(message.repositoryFullName);
     const ref: PullRequestRef = {
       installationId: message.installationId,
@@ -145,7 +157,7 @@ export class PrContextService {
     }> = [];
 
     for (const file of changedFiles) {
-      const evaluation = evaluateChangedFile(file, this.fileFilterPolicy);
+      const evaluation = evaluateChangedFile(file, activeFileFilter);
       if (!evaluation.eligible) {
         skippedFiles.push({ path: file.filename, reason: evaluation.reason });
         continue;
@@ -179,7 +191,7 @@ export class PrContextService {
 
     for (const candidate of candidates) {
       const { file, language, priorityScore } = candidate;
-      if (preparedFiles.length >= this.budgetPolicy.maxFiles) {
+      if (preparedFiles.length >= activeBudget.maxFiles) {
         partialReasons.add('max_files_budget_exceeded');
         skippedFiles.push({ path: file.filename, reason: 'budget_exceeded' });
         continue;
@@ -188,15 +200,15 @@ export class PrContextService {
       const fileChangedLines = file.additions + file.deletions;
       if (
         preparedFiles.length > 0 &&
-        totalChangedLines + fileChangedLines > this.budgetPolicy.maxTotalChangedLines
+        totalChangedLines + fileChangedLines > activeBudget.maxTotalChangedLines
       ) {
         partialReasons.add('max_changed_lines_budget_exceeded');
         skippedFiles.push({ path: file.filename, reason: 'budget_exceeded' });
         continue;
       }
 
-      const patch = file.patch ?? '';
-      const parsedDiff = parseUnifiedDiffPatch(patch);
+      let patch = file.patch ?? '';
+      let parsedDiff = parseUnifiedDiffPatch(patch);
       const fetched = await this.githubClient.getFileContent({
         installationId: message.installationId,
         owner,
@@ -205,24 +217,37 @@ export class PrContextService {
         ref: snapshot.headSha,
       });
 
-      const surroundingContext = fetched
+      let surroundingContext = fetched
         ? extractSurroundingContext(
             fetched.content,
             parsedDiff,
-            this.budgetPolicy.surroundingContextLines,
+            activeBudget.surroundingContextLines,
           )
         : null;
 
-      const fileTokens =
+      let fileTokens =
         estimateTokens(patch) + (surroundingContext ? estimateTokens(surroundingContext) : 0);
 
       if (
         preparedFiles.length > 0 &&
-        totalEstimatedTokens + fileTokens > this.budgetPolicy.maxContextTokens
+        totalEstimatedTokens + fileTokens > activeBudget.maxContextTokens
       ) {
         partialReasons.add('max_context_tokens_budget_exceeded');
         skippedFiles.push({ path: file.filename, reason: 'budget_exceeded' });
         continue;
+      }
+
+      // Enforce token budget even on the first file by shedding surroundingContext then capping patch.
+      if (preparedFiles.length === 0 && fileTokens > activeBudget.maxContextTokens) {
+        surroundingContext = null;
+        partialReasons.add('first_file_truncated_to_budget');
+        fileTokens = estimateTokens(patch);
+        const maxPatchChars = Math.max(400, activeBudget.maxContextTokens * 4 - 400);
+        if (fileTokens > activeBudget.maxContextTokens && patch.length > maxPatchChars) {
+          patch = patch.slice(0, maxPatchChars);
+          parsedDiff = parseUnifiedDiffPatch(patch);
+          fileTokens = estimateTokens(patch);
+        }
       }
 
       totalChangedLines += fileChangedLines;
@@ -238,9 +263,14 @@ export class PrContextService {
         patch,
         parsedDiff,
         surroundingContext,
+        ...(fetched?.content !== undefined ? { rawContent: fetched.content } : {}),
         priorityScore,
         estimatedTokens: fileTokens,
       });
+    }
+
+    if (changedFiles.length >= 3_000) {
+      partialReasons.add('changed_files_list_truncated');
     }
 
     const isPartial = partialReasons.size > 0;

@@ -22,6 +22,7 @@ export interface BuiltInRule {
   readonly pattern: RegExp;
   readonly falsePositiveGuard?: ((line: string) => boolean) | undefined;
   readonly redactEvidenceLine?: boolean | undefined;
+  readonly scanComments?: boolean | undefined;
 }
 
 /**
@@ -35,7 +36,13 @@ export function isCommentOnlyLine(line: string, language: SupportedLanguage): bo
   if (language === 'python') {
     return trimmed.startsWith('#');
   }
-  return trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*');
+  return (
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/*') ||
+    trimmed === '*' ||
+    trimmed.startsWith('* ') ||
+    trimmed.startsWith('*/')
+  );
 }
 
 export const BUILTIN_RULES: readonly BuiltInRule[] = [
@@ -69,7 +76,8 @@ export const BUILTIN_RULES: readonly BuiltInRule[] = [
     cweId: 'CWE-78',
     owaspReference: 'A03:2021',
     resourceIds: ['os-command-injection-defense'],
-    pattern: /(?:\b(?:exec|execSync)\s*\(|\bshell\s*:\s*true\b)/,
+    pattern:
+      /(?:(?<![.\w$])(?:exec|execSync)\s*\(|\b(?:child_process|cp)\.(?:exec|execSync)\s*\(|\bshell\s*:\s*true\b)/,
   },
   {
     id: 'builtin.ts.dom-xss-sink',
@@ -120,7 +128,7 @@ export const BUILTIN_RULES: readonly BuiltInRule[] = [
     cweId: 'CWE-95',
     owaspReference: 'A03:2021',
     resourceIds: ['code-injection-prevention'],
-    pattern: /\b(?:eval|exec)\s*\(/,
+    pattern: /(?<![.\w])(?:eval|exec)\s*\(/,
   },
   {
     id: 'builtin.py.unsafe-deserialization',
@@ -137,7 +145,7 @@ export const BUILTIN_RULES: readonly BuiltInRule[] = [
     owaspReference: 'A08:2021',
     resourceIds: ['deserialization-cheat-sheet'],
     pattern: /(?:\bpickle\.(?:loads?|Unpickler)\s*\(|\byaml\.(?:load|unsafe_load)\s*\()/,
-    falsePositiveGuard: (line) => /\bSafeLoader\b/.test(line),
+    falsePositiveGuard: (line) => /\bC?SafeLoader\b/.test(line.split('#')[0] ?? ''),
   },
   {
     id: 'builtin.py.sql-interpolation',
@@ -186,7 +194,8 @@ export const BUILTIN_RULES: readonly BuiltInRule[] = [
     owaspReference: 'A07:2021',
     resourceIds: ['secrets-management-cheat-sheet'],
     pattern:
-      /(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)/,
+      /(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-(?:proj-)?[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)/,
     redactEvidenceLine: true,
+    scanComments: true,
   },
 ];

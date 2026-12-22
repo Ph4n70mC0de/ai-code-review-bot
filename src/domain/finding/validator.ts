@@ -1,7 +1,7 @@
 import { CandidateFindingSchema } from '../../schemas/finding.schema.js';
 import type { SupportedLanguage } from '../../shared/config.js';
 import type { PreparedPullRequestContext, PreparedReviewFile } from '../review/context.types.js';
-import { isCommentableDiffLine } from '../review/diff-parser.js';
+import { areLinesInSameHunk, isCommentableDiffLine } from '../review/diff-parser.js';
 import {
   sanitizeCodeExample,
   sanitizeMarkdownText,
@@ -58,6 +58,15 @@ const EVIDENCE_STOPWORDS = new Set([
   'string',
   'number',
   'boolean',
+  'result',
+  'error',
+  'config',
+  'users',
+  'data',
+  'item',
+  'items',
+  'object',
+  'array',
 ]);
 
 function normalizeCandidatePath(rawPath: string): string | null {
@@ -188,14 +197,37 @@ export function validateCandidateFindings(
       candidate.line_end,
       candidate.side,
     );
-    const inlineEligible = startCommentable && endCommentable;
+    const sameHunk =
+      candidate.line_start === candidate.line_end
+        ? startCommentable
+        : areLinesInSameHunk(
+            file.parsedDiff,
+            candidate.line_start,
+            candidate.line_end,
+            candidate.side,
+          );
+    const inlineEligible = startCommentable && endCommentable && sameHunk;
 
-    if (!inlineEligible && !isEvidenceGroundedInFile(candidate.evidence, file)) {
+    const evidenceGrounded = isEvidenceGroundedInFile(candidate.evidence, file);
+    if (!inlineEligible && !evidenceGrounded) {
       rejectedFindings.push({
         findingId: candidate.finding_id,
         path: normalizedPath,
         reason: 'unmapped_line_and_ungrounded_evidence',
         detail: 'Target lines are outside the diff hunk and evidence could not be grounded.',
+      });
+      continue;
+    }
+
+    const isAiOnlyHighImpact =
+      !candidate.source.includes('static-analysis') &&
+      (candidate.severity === 'critical' || candidate.severity === 'high');
+    if (isAiOnlyHighImpact && !evidenceGrounded) {
+      rejectedFindings.push({
+        findingId: candidate.finding_id,
+        path: normalizedPath,
+        reason: 'weak_evidence',
+        detail: 'High/critical AI finding evidence could not be grounded in the analyzed file.',
       });
       continue;
     }
@@ -211,6 +243,11 @@ export function validateCandidateFindings(
       continue;
     }
 
+    const downgradeReason =
+      startCommentable && endCommentable && !sameHunk
+        ? 'lines_span_multiple_hunks'
+        : 'line_outside_diff_hunk';
+
     const validated: ValidatedFinding = inlineEligible
       ? {
           ...sanitized,
@@ -221,7 +258,7 @@ export function validateCandidateFindings(
           ...sanitized,
           inlineEligible: false,
           language: file.language,
-          locationDowngradeReason: 'line_outside_diff_hunk',
+          locationDowngradeReason: downgradeReason,
         };
 
     validFindings.push(validated);

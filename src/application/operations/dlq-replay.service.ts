@@ -1,6 +1,8 @@
 import { canOperatorReplayState } from '../../domain/review/state-machine.js';
 import { ReviewQueueMessageSchema } from '../../schemas/webhook.schema.js';
 import type { Logger } from '../../shared/logger.js';
+import type { PrFreshnessResult } from '../review-orchestrator/ports.js';
+import type { ReviewQueueMessage } from '../webhook/ports.js';
 import type { DlqMessage, DlqQueueAdapter, OperatorReplayRepository } from './ports.js';
 
 export type DlqOperationMode = 'inspect' | 'replay';
@@ -25,6 +27,8 @@ export type DlqItemOutcome =
   | 'skipped_malformed'
   | 'skipped_duplicate_in_batch'
   | 'skipped_installation_inactive'
+  | 'skipped_repository_disabled'
+  | 'skipped_pr_stale'
   | 'skipped_already_published'
   | 'skipped_job_not_found'
   | 'skipped_terminal_state'
@@ -59,6 +63,8 @@ export interface DlqReplayReport {
 export interface DlqReplayServiceDeps {
   readonly queue: DlqQueueAdapter;
   readonly repository: OperatorReplayRepository;
+  readonly checkPrFreshness?:
+    ((message: ReviewQueueMessage) => Promise<PrFreshnessResult>) | undefined;
   readonly logger: Logger;
   readonly now?: (() => Date) | undefined;
 }
@@ -84,12 +90,15 @@ function clampBatchLimit(requested?: number): number {
 export class DlqReplayService {
   private readonly queue: DlqQueueAdapter;
   private readonly repository: OperatorReplayRepository;
+  private readonly checkPrFreshness:
+    ((message: ReviewQueueMessage) => Promise<PrFreshnessResult>) | undefined;
   private readonly logger: Logger;
   private readonly now: () => Date;
 
   constructor(deps: DlqReplayServiceDeps) {
     this.queue = deps.queue;
     this.repository = deps.repository;
+    this.checkPrFreshness = deps.checkPrFreshness;
     this.logger = deps.logger;
     this.now = deps.now ?? (() => new Date());
   }
@@ -292,15 +301,20 @@ export class DlqReplayService {
       );
     }
 
-    const existingPublication = await this.repository.getPublication(queueMessage.reviewId, 'v1');
-    if (existingPublication) {
-      return this.releaseOrPurgeIneligible(
-        msg,
-        baseReport,
-        'skipped_already_published',
-        `Publication v1 already exists for ${queueMessage.reviewId}.`,
-        canPurge,
+    if (this.repository.isRepositoryEnabled) {
+      const repoEnabled = await this.repository.isRepositoryEnabled(
+        queueMessage.installationId,
+        queueMessage.repositoryId,
       );
+      if (!repoEnabled) {
+        return this.releaseOrPurgeIneligible(
+          msg,
+          baseReport,
+          'skipped_repository_disabled',
+          `Repository ${String(queueMessage.repositoryId)} is disabled or removed.`,
+          canPurge,
+        );
+      }
     }
 
     const job = await this.repository.getById(queueMessage.reviewId);
@@ -312,6 +326,40 @@ export class DlqReplayService {
         `No ReviewJob record found for ${queueMessage.reviewId}.`,
         canPurge,
       );
+    }
+
+    const effectivePubVersion = queueMessage.publicationVersion ?? 'v1';
+    const existingPublication = await this.repository.getPublication(
+      queueMessage.reviewId,
+      effectivePubVersion,
+    );
+    let replayPublicationVersion: string | undefined;
+    if (existingPublication) {
+      // Allow operator replay of PARTIAL jobs by bumping the publication version.
+      if (job.status === 'PARTIAL' && existingPublication.outcome === 'PARTIAL') {
+        replayPublicationVersion = `${effectivePubVersion}-replay-${this.now().getTime().toString(36)}`;
+      } else {
+        return this.releaseOrPurgeIneligible(
+          msg,
+          baseReport,
+          'skipped_already_published',
+          `Publication ${effectivePubVersion} already exists for ${queueMessage.reviewId}.`,
+          canPurge,
+        );
+      }
+    }
+
+    if (this.checkPrFreshness) {
+      const freshness = await this.checkPrFreshness(queueMessage);
+      if (!freshness.fresh) {
+        return this.releaseOrPurgeIneligible(
+          msg,
+          baseReport,
+          'skipped_pr_stale',
+          `PR head is stale or closed (current=${freshness.currentHeadSha}, reason=${freshness.reason ?? 'sha_changed'}).`,
+          canPurge,
+        );
+      }
     }
 
     const reportWithJob = { ...baseReport, jobStatus: job.status };
@@ -351,8 +399,13 @@ export class DlqReplayService {
       };
     }
 
+    const replayMessage: ReviewQueueMessage =
+      replayPublicationVersion !== undefined
+        ? { ...queueMessage, publicationVersion: replayPublicationVersion }
+        : queueMessage;
+
     try {
-      await this.queue.sendToMainQueue(queueMessage);
+      await this.queue.sendToMainQueue(replayMessage);
     } catch (error) {
       await this.queue.releaseVisibility(msg.receiptHandle);
       return {
@@ -365,7 +418,16 @@ export class DlqReplayService {
       };
     }
 
-    await this.queue.deleteFromDlq(msg.receiptHandle);
+    try {
+      await this.queue.deleteFromDlq(msg.receiptHandle);
+    } catch (error) {
+      this.logger.warn('Replayed message sent to ReviewQueue but failed to delete from DLQ', {
+        review_id: queueMessage.reviewId,
+        message_id: msg.messageId,
+        error,
+      });
+    }
+
     return {
       ...reportWithJob,
       jobStatus: 'QUEUED',

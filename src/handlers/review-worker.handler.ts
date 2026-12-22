@@ -1,10 +1,13 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
+import { SQSClient } from '@aws-sdk/client-sqs';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { OpenAIReviewProvider } from '../adapters/ai/openai-review.provider.js';
 import { CachedOctokitInstallationTokenProvider } from '../adapters/github/installation-token.provider.js';
 import { OctokitGitHubClient } from '../adapters/github/octokit-github.client.js';
+import { DynamoDbOperationalStore } from '../adapters/persistence/dynamodb-operational-store.js';
 import { DynamoDbReviewJobRepository } from '../adapters/persistence/dynamodb-review-job.repository.js';
+import { SqsQueueVisibilityAdapter } from '../adapters/queue/sqs-visibility.adapter.js';
 import { CuratedLearningResourceCatalogue } from '../adapters/resources/curated-learning-resource.catalogue.js';
 import { BuiltInStaticAnalyzer } from '../adapters/scanner/builtin-analyzer.js';
 import { HybridStaticAnalyzer } from '../adapters/scanner/hybrid-static-analyzer.js';
@@ -28,6 +31,7 @@ import {
 } from '../domain/policies/operational-controls.js';
 import { loadBaseConfig, type BaseConfig } from '../shared/config.js';
 import { createLogger, type Logger } from '../shared/logger.js';
+import { createMetricsEmitter, type MetricsEmitter } from '../shared/metrics.js';
 
 export type { SqsBatchEvent as SqsEvent } from '../application/review-orchestrator/review-worker.service.js';
 export type { BatchResponse as SqsBatchResponse } from '../application/webhook/outbox-dispatcher.service.js';
@@ -52,10 +56,13 @@ export function buildProductionReviewPipeline(params: {
   readonly baseConfig: BaseConfig;
   readonly logger: Logger;
   readonly env?: NodeJS.ProcessEnv | undefined;
+  readonly operationalStore?: DynamoDbOperationalStore | undefined;
+  readonly metrics?: MetricsEmitter | undefined;
 }): ReviewPipeline {
   const env = params.env ?? process.env;
   const controls = loadOperationalControls(env);
   const secretsClient = new SecretsManagerClient({ region: params.baseConfig.awsRegion });
+  const metrics = params.metrics ?? createMetricsEmitter({ environment: params.baseConfig.appEnv });
 
   const githubCredentialsProvider = new SecretsManagerGitHubAppCredentialsProvider({
     client: secretsClient,
@@ -95,16 +102,20 @@ export function buildProductionReviewPipeline(params: {
     reviewProvider,
     maxEstimatedCostUsd: controls.maxCostPerReviewUsd,
     aiAnalysisEnabled: controls.aiAnalysisEnabled,
-    budgetTracker: new CostBudgetTracker({
-      maxWeeklyBudgetUsd: controls.maxWeeklyBudgetUsd,
-    }),
+    budgetTracker:
+      params.operationalStore ??
+      new CostBudgetTracker({
+        maxWeeklyBudgetUsd: controls.maxWeeklyBudgetUsd,
+      }),
     logger: params.logger,
+    metrics,
   });
 
   const resourceCatalogue = new CuratedLearningResourceCatalogue();
   const findingValidationService = new FindingValidationService({
     resourceCatalogue,
     logger: params.logger,
+    metrics,
   });
 
   const publisher = new GitHubReviewPublisher({
@@ -119,6 +130,12 @@ export function buildProductionReviewPipeline(params: {
     aiReviewService,
     findingValidationService,
     publisher,
+    ...(params.operationalStore !== undefined
+      ? {
+          repositoryConfigProvider: params.operationalStore,
+          usageRecorder: params.operationalStore,
+        }
+      : {}),
   });
 }
 
@@ -140,28 +157,50 @@ function getDefaultHandler(): (event: SqsBatchEvent) => Promise<BatchResponse> {
   }
 
   const baseConfig = loadBaseConfig();
+  const controls = loadOperationalControls();
+  const tableName = getRequiredEnv('TABLE_NAME');
   const logger = createLogger({
     level: baseConfig.logLevel,
     baseContext: { component: 'review-worker', app_env: baseConfig.appEnv },
   });
+  const metrics = createMetricsEmitter({ environment: baseConfig.appEnv });
 
   const docClient = DynamoDBDocumentClient.from(
     new DynamoDBClient({ region: baseConfig.awsRegion }),
   );
   const repository = new DynamoDbReviewJobRepository({
     docClient,
-    tableName: getRequiredEnv('TABLE_NAME'),
+    tableName,
   });
+  const operationalStore = new DynamoDbOperationalStore({
+    docClient,
+    tableName,
+    maxReviewsPerInstallationPerHour: controls.maxReviewsPerInstallationPerHour,
+    maxWeeklyBudgetUsd: controls.maxWeeklyBudgetUsd,
+  });
+  const queueUrl = process.env['REVIEW_QUEUE_URL']?.trim();
+  const visibilityAdapter =
+    queueUrl && queueUrl.length > 0
+      ? new SqsQueueVisibilityAdapter({
+          sqsClient: new SQSClient({ region: baseConfig.awsRegion }),
+          queueUrl,
+        })
+      : undefined;
 
   const pipeline = buildProductionReviewPipeline({
     baseConfig,
     logger,
+    operationalStore,
+    metrics,
   });
 
   const workerService = new ReviewWorkerService({
     repository,
     pipeline,
     logger,
+    fairnessLimiter: operationalStore,
+    metrics,
+    ...(visibilityAdapter !== undefined ? { visibilityAdapter } : {}),
   });
 
   cachedDefaultHandler = createReviewWorkerHandler({ workerService });

@@ -41,6 +41,7 @@ export interface ReviewJobRecord {
   readonly updatedAt: string;
   readonly lastErrorCode?: string | undefined;
   readonly supersededBySha?: string | undefined;
+  readonly checkRunId?: number | undefined;
   readonly replayMetadata?: OperatorReplayMetadata | undefined;
 }
 

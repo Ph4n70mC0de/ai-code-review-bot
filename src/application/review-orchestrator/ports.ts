@@ -15,6 +15,16 @@ export interface JobTransitionInput {
   readonly incrementAttempt?: boolean | undefined;
   readonly lastErrorCode?: string | undefined;
   readonly supersededBySha?: string | undefined;
+  readonly checkRunId?: number | undefined;
+  readonly installationId?: number | undefined;
+}
+
+export interface ReclaimStaleJobInput {
+  readonly reviewId: string;
+  readonly from: ReviewJobState;
+  readonly staleBeforeIso: string;
+  readonly updatedAt: string;
+  readonly installationId?: number | undefined;
 }
 
 export type TransitionResult =
@@ -31,7 +41,10 @@ export interface RecordReplayMetadataInput {
 export interface ReviewJobRepository {
   getById(reviewId: string): Promise<ReviewJobRecord | null>;
   getInstallationStatus(installationId: number): Promise<InstallationStatus | null>;
+  isRepositoryEnabled?(installationId: number, repositoryId: number): Promise<boolean>;
   transition(input: JobTransitionInput): Promise<TransitionResult>;
+  reclaimStaleJob?(input: ReclaimStaleJobInput): Promise<TransitionResult>;
+  recordCheckRunId?(reviewId: string, checkRunId: number, updatedAt: string): Promise<void>;
   getPublication(reviewId: string, publicationVersion: string): Promise<PublicationRecord | null>;
   recordPublicationIfAbsent(record: PublicationRecord): Promise<'recorded' | 'already_published'>;
   recordReplayMetadata(input: RecordReplayMetadataInput): Promise<void>;
@@ -40,6 +53,7 @@ export interface ReviewJobRepository {
 export interface PrFreshnessResult {
   readonly fresh: boolean;
   readonly currentHeadSha: string;
+  readonly reason?: 'closed' | 'sha_changed' | undefined;
 }
 
 export type FetchContextResult =
@@ -78,5 +92,16 @@ export interface ReviewPipeline {
     readonly message: ReviewQueueMessage;
     readonly validatedResult: unknown;
     readonly outcome: PublicationOutcome;
+    readonly existingCheckRunId?: number | undefined;
+    readonly onCheckRunCreated?: ((checkRunId: number) => Promise<void>) | undefined;
   }) => Promise<PublishResult>;
+  readonly publishInProgressCheckRun?: (input: {
+    readonly message: ReviewQueueMessage;
+    readonly existingCheckRunId?: number | undefined;
+  }) => Promise<{ readonly checkRunId: number }>;
+  readonly publishSkippedCheckRun?: (input: {
+    readonly message: ReviewQueueMessage;
+    readonly reason: string;
+    readonly existingCheckRunId?: number | undefined;
+  }) => Promise<{ readonly checkRunId: number }>;
 }

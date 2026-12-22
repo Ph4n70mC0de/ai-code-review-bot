@@ -85,9 +85,9 @@ export class UninstallCleanupService {
     }
 
     const installationStatus = await this.repository.getInstallationStatus(input.installationId);
-    if (input.trigger === 'operator_cli' && installationStatus === 'active' && !input.dryRun) {
+    if (installationStatus === 'active' && !input.dryRun) {
       throw new Error(
-        `Refusing destructive CLI cleanup while installation ${String(input.installationId)} is active. Uninstall or suspend first.`,
+        `Refusing destructive cleanup while installation ${String(input.installationId)} is active (trigger=${input.trigger}).`,
       );
     }
 
@@ -160,6 +160,7 @@ export class UninstallCleanupService {
     }
 
     let jobsCancelled = 0;
+    let recordsTtlUpdated = 0;
     for (const job of jobsToCancel) {
       const applied = await this.repository.cancelReviewJobWithTtl({
         pk: job.pk,
@@ -170,10 +171,18 @@ export class UninstallCleanupService {
       });
       if (applied) {
         jobsCancelled += 1;
+      } else {
+        // Job transitioned to terminal concurrently; still apply retention TTL.
+        await this.repository.applyRetentionTtl({
+          pk: job.pk,
+          sk: job.sk,
+          ttlEpochSeconds: targetTtlEpochSeconds,
+          updatedAt: executedAt,
+        });
+        recordsTtlUpdated += 1;
       }
     }
 
-    let recordsTtlUpdated = 0;
     for (const record of recordsToSetTtl) {
       await this.repository.applyRetentionTtl({
         pk: record.pk,
@@ -182,6 +191,16 @@ export class UninstallCleanupService {
         updatedAt: executedAt,
       });
       recordsTtlUpdated += 1;
+    }
+
+    // Apply bounded retention TTL on the deleted INSTALLATION metadata record itself.
+    if (installationStatus === 'deleted') {
+      await this.repository.applyRetentionTtl({
+        pk: `installation#${String(input.installationId)}`,
+        sk: 'METADATA',
+        ttlEpochSeconds: targetTtlEpochSeconds,
+        updatedAt: executedAt,
+      });
     }
 
     await this.repository.recordCleanupAudit({

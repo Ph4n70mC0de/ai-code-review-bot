@@ -9,11 +9,13 @@ import {
 } from '../../schemas/webhook.schema.js';
 import { AppError } from '../../shared/errors.js';
 import { createCorrelationId, type Logger } from '../../shared/logger.js';
+import type { MetricsEmitter } from '../../shared/metrics.js';
 import type { WebhookIngestionRepository, WebhookSecretProvider } from './ports.js';
 import { decodeRawWebhookBody, verifyGitHubWebhookSignature } from './signature.js';
 
 const REVIEWABLE_PR_ACTIONS = new Set(['opened', 'reopened', 'synchronize', 'ready_for_review']);
 const DELIVERY_TTL_SECONDS = 7 * 24 * 60 * 60;
+const DELETED_INSTALLATION_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 export interface WebhookIngestionRequest {
   readonly headers: Readonly<Record<string, string | undefined>> | undefined;
@@ -35,6 +37,7 @@ export interface WebhookIngestionServiceDeps {
   readonly repository: WebhookIngestionRepository;
   readonly reviewProfileVersion: string;
   readonly logger: Logger;
+  readonly metrics?: MetricsEmitter | undefined;
   readonly now?: (() => Date) | undefined;
   readonly correlationIdFactory?: (() => string) | undefined;
 }
@@ -47,6 +50,7 @@ export class WebhookIngestionService {
   private readonly repository: WebhookIngestionRepository;
   private readonly reviewProfileVersion: string;
   private readonly logger: Logger;
+  private readonly metrics: MetricsEmitter | undefined;
   private readonly now: () => Date;
   private readonly createId: () => string;
 
@@ -55,6 +59,7 @@ export class WebhookIngestionService {
     this.repository = deps.repository;
     this.reviewProfileVersion = deps.reviewProfileVersion;
     this.logger = deps.logger;
+    this.metrics = deps.metrics;
     this.now = deps.now ?? (() => new Date());
     this.createId = deps.correlationIdFactory ?? createCorrelationId;
   }
@@ -63,27 +68,29 @@ export class WebhookIngestionService {
     const correlationId = this.createId();
     const { signature256, event, deliveryId } = parseWebhookHeaders(request.headers);
 
-    if (!event || !deliveryId) {
-      throw new AppError({
-        code: 'WEBHOOK_SIGNATURE_INVALID',
-        message: 'Missing required GitHub webhook headers.',
-        statusCode: 400,
-      });
-    }
-
     const rawBody = decodeRawWebhookBody(request.body, request.isBase64Encoded ?? false);
     const webhookSecret = await this.secretProvider.getWebhookSecret();
 
+    // Authenticate signature before trusting or validating event/delivery headers (FR-002).
     if (!verifyGitHubWebhookSignature(rawBody, signature256, webhookSecret)) {
+      this.metrics?.increment('WebhookSignatureFailure');
       this.logger.warn('Rejected webhook with invalid signature', {
         correlation_id: correlationId,
-        delivery_id: deliveryId,
-        event_type: event,
+        delivery_id: deliveryId ?? 'unknown',
+        event_type: event ?? 'unknown',
       });
       throw new AppError({
         code: 'WEBHOOK_SIGNATURE_INVALID',
         message: 'Invalid webhook signature.',
         statusCode: 401,
+      });
+    }
+
+    if (!event || !deliveryId) {
+      throw new AppError({
+        code: 'WEBHOOK_SIGNATURE_INVALID',
+        message: 'Missing required GitHub webhook headers.',
+        statusCode: 400,
       });
     }
 
@@ -195,6 +202,15 @@ export class WebhookIngestionService {
     });
 
     if (data.action === 'closed') {
+      // Execute idempotent cancellation BEFORE recording delivery so transient DB failures can be redelivered.
+      const cancelledCount = await this.repository.cancelPendingJobsForPullRequest({
+        installationId: data.installation.id,
+        repositoryId: data.repository.id,
+        pullNumber: data.pull_request.number,
+        reason: 'pull_request_closed',
+        updatedAt: ctx.receivedAt,
+      });
+
       const deliveryStatus = await this.repository.recordDeliveryOnly({
         deliveryId: ctx.deliveryId,
         eventType: 'pull_request',
@@ -204,6 +220,7 @@ export class WebhookIngestionService {
       });
 
       if (deliveryStatus === 'duplicate') {
+        this.metrics?.increment('WebhookDuplicate');
         prLog.info('Duplicate pull_request.closed delivery acknowledged');
         return {
           statusCode: 200,
@@ -212,14 +229,6 @@ export class WebhookIngestionService {
           deliveryId: ctx.deliveryId,
         };
       }
-
-      const cancelledCount = await this.repository.cancelPendingJobsForPullRequest({
-        installationId: data.installation.id,
-        repositoryId: data.repository.id,
-        pullNumber: data.pull_request.number,
-        reason: 'pull_request_closed',
-        updatedAt: ctx.receivedAt,
-      });
 
       prLog.info('Cancelled queued jobs for closed pull request', {
         cancelled_count: cancelledCount,
@@ -269,16 +278,34 @@ export class WebhookIngestionService {
       };
     }
 
-    const reviewId = buildReviewIdentity({
+    if (this.repository.isRepositoryEnabled) {
+      const repoEnabled = await this.repository.isRepositoryEnabled(
+        data.installation.id,
+        data.repository.id,
+      );
+      if (!repoEnabled) {
+        prLog.info('Ignored pull request for removed/disabled repository');
+        return {
+          statusCode: 202,
+          outcome: 'ignored',
+          correlationId: ctx.correlationId,
+          deliveryId: ctx.deliveryId,
+          reason: 'repository_disabled',
+        };
+      }
+    }
+
+    let reviewId = buildReviewIdentity({
       installationId: data.installation.id,
       repositoryId: data.repository.id,
       pullNumber: data.pull_request.number,
       headSha: data.pull_request.head.sha,
       reviewProfileVersion: this.reviewProfileVersion,
     });
-    const outboxId = buildOutboxKey(reviewId);
+    let outboxId = buildOutboxKey(reviewId);
+    let effectiveProfile = this.reviewProfileVersion;
 
-    const txResult = await this.repository.recordDeliveryAndEnqueueReview({
+    let txResult = await this.repository.recordDeliveryAndEnqueueReview({
       deliveryId: ctx.deliveryId,
       eventType: 'pull_request',
       action: data.action,
@@ -291,12 +318,50 @@ export class WebhookIngestionService {
       pullNumber: data.pull_request.number,
       headSha: data.pull_request.head.sha,
       baseSha: data.pull_request.base.sha,
-      reviewProfileVersion: this.reviewProfileVersion,
+      reviewProfileVersion: effectiveProfile,
       receivedAt: ctx.receivedAt,
       deliveryTtlEpochSeconds: ctx.ttlEpochSeconds,
     });
 
+    // If a reopened PR matches a previously CANCELLED job at the same head SHA, enqueue a fresh attempt.
+    if (
+      txResult.status === 'duplicate' &&
+      data.action === 'reopened' &&
+      this.repository.getJobStatus
+    ) {
+      const existingStatus = await this.repository.getJobStatus(reviewId);
+      if (existingStatus === 'CANCELLED') {
+        effectiveProfile = `${this.reviewProfileVersion}-reopen-${ctx.deliveryId}`;
+        reviewId = buildReviewIdentity({
+          installationId: data.installation.id,
+          repositoryId: data.repository.id,
+          pullNumber: data.pull_request.number,
+          headSha: data.pull_request.head.sha,
+          reviewProfileVersion: effectiveProfile,
+        });
+        outboxId = buildOutboxKey(reviewId);
+        txResult = await this.repository.recordDeliveryAndEnqueueReview({
+          deliveryId: ctx.deliveryId,
+          eventType: 'pull_request',
+          action: data.action,
+          correlationId: ctx.correlationId,
+          reviewId,
+          outboxId,
+          installationId: data.installation.id,
+          repositoryId: data.repository.id,
+          repositoryFullName: data.repository.full_name,
+          pullNumber: data.pull_request.number,
+          headSha: data.pull_request.head.sha,
+          baseSha: data.pull_request.base.sha,
+          reviewProfileVersion: effectiveProfile,
+          receivedAt: ctx.receivedAt,
+          deliveryTtlEpochSeconds: ctx.ttlEpochSeconds,
+        });
+      }
+    }
+
     if (txResult.status === 'duplicate') {
+      this.metrics?.increment('WebhookDuplicate');
       prLog.info('Duplicate pull_request delivery acknowledged', { review_id: reviewId });
       return {
         statusCode: 200,
@@ -307,6 +372,7 @@ export class WebhookIngestionService {
       };
     }
 
+    this.metrics?.increment('WebhookAccepted');
     prLog.info('Accepted pull request review job into outbox', {
       review_id: reviewId,
       outbox_id: outboxId,
@@ -360,15 +426,55 @@ export class WebhookIngestionService {
       };
     }
 
-    const deliveryStatus = await this.repository.recordDeliveryOnly({
-      deliveryId: ctx.deliveryId,
-      eventType: 'installation',
-      action: data.action,
-      receivedAt: ctx.receivedAt,
-      ttlEpochSeconds: ctx.ttlEpochSeconds,
-    });
+    const installationRecord = {
+      installationId: data.installation.id,
+      accountId: data.installation.account.id,
+      accountLogin: data.installation.account.login,
+      status: nextStatus,
+      updatedAt: ctx.receivedAt,
+    };
+    const initialRepositories =
+      data.action === 'created'
+        ? data.repositories.map((r) => ({ repositoryId: r.id, fullName: r.full_name }))
+        : undefined;
+    const deletedTtlEpochSeconds =
+      nextStatus === 'deleted'
+        ? Math.floor(Date.parse(ctx.receivedAt) / 1000) + DELETED_INSTALLATION_TTL_SECONDS
+        : undefined;
+
+    let deliveryStatus: 'recorded' | 'duplicate';
+    if (this.repository.recordDeliveryAndUpsertInstallation) {
+      deliveryStatus = await this.repository.recordDeliveryAndUpsertInstallation({
+        deliveryId: ctx.deliveryId,
+        eventType: 'installation',
+        action: data.action,
+        receivedAt: ctx.receivedAt,
+        ttlEpochSeconds: ctx.ttlEpochSeconds,
+        installation: installationRecord,
+        ...(initialRepositories && initialRepositories.length > 0 ? { initialRepositories } : {}),
+        ...(deletedTtlEpochSeconds !== undefined ? { deletedTtlEpochSeconds } : {}),
+      });
+    } else {
+      await this.repository.upsertInstallation(installationRecord);
+      if (initialRepositories && initialRepositories.length > 0) {
+        await this.repository.updateInstallationRepositories({
+          installationId: data.installation.id,
+          added: initialRepositories,
+          removed: [],
+          updatedAt: ctx.receivedAt,
+        });
+      }
+      deliveryStatus = await this.repository.recordDeliveryOnly({
+        deliveryId: ctx.deliveryId,
+        eventType: 'installation',
+        action: data.action,
+        receivedAt: ctx.receivedAt,
+        ttlEpochSeconds: ctx.ttlEpochSeconds,
+      });
+    }
 
     if (deliveryStatus === 'duplicate') {
+      this.metrics?.increment('WebhookDuplicate');
       return {
         statusCode: 200,
         outcome: 'duplicate',
@@ -376,14 +482,6 @@ export class WebhookIngestionService {
         deliveryId: ctx.deliveryId,
       };
     }
-
-    await this.repository.upsertInstallation({
-      installationId: data.installation.id,
-      accountId: data.installation.account.id,
-      accountLogin: data.installation.account.login,
-      status: nextStatus,
-      updatedAt: ctx.receivedAt,
-    });
 
     ctx.log.info('Updated GitHub App installation lifecycle state', {
       installation_id: data.installation.id,
@@ -410,16 +508,38 @@ export class WebhookIngestionService {
   ): Promise<WebhookIngestionResponse> {
     const parsed = InstallationRepositoriesWebhookSchema.safeParse(payload);
     if (!parsed.success) {
-      return {
-        statusCode: 202,
-        outcome: 'ignored',
-        correlationId: ctx.correlationId,
-        deliveryId: ctx.deliveryId,
-        reason: 'action_unsupported',
-      };
+      throw new AppError({
+        code: 'EVENT_UNSUPPORTED',
+        message: 'Malformed installation_repositories webhook payload.',
+        statusCode: 400,
+      });
     }
 
     const data = parsed.data;
+    const removedRepos = data.repositories_removed.map((r) => ({
+      repositoryId: r.id,
+      fullName: r.full_name,
+    }));
+
+    // Execute idempotent allowlist update and cancellation BEFORE recording delivery.
+    await this.repository.updateInstallationRepositories({
+      installationId: data.installation.id,
+      added: data.repositories_added.map((r) => ({ repositoryId: r.id, fullName: r.full_name })),
+      removed: removedRepos,
+      updatedAt: ctx.receivedAt,
+    });
+
+    if (this.repository.cancelPendingJobsForRepository) {
+      for (const removed of removedRepos) {
+        await this.repository.cancelPendingJobsForRepository({
+          installationId: data.installation.id,
+          repositoryId: removed.repositoryId,
+          reason: 'repository_removed',
+          updatedAt: ctx.receivedAt,
+        });
+      }
+    }
+
     const deliveryStatus = await this.repository.recordDeliveryOnly({
       deliveryId: ctx.deliveryId,
       eventType: 'installation_repositories',
@@ -429,6 +549,7 @@ export class WebhookIngestionService {
     });
 
     if (deliveryStatus === 'duplicate') {
+      this.metrics?.increment('WebhookDuplicate');
       return {
         statusCode: 200,
         outcome: 'duplicate',
@@ -436,16 +557,6 @@ export class WebhookIngestionService {
         deliveryId: ctx.deliveryId,
       };
     }
-
-    await this.repository.updateInstallationRepositories({
-      installationId: data.installation.id,
-      added: data.repositories_added.map((r) => ({ repositoryId: r.id, fullName: r.full_name })),
-      removed: data.repositories_removed.map((r) => ({
-        repositoryId: r.id,
-        fullName: r.full_name,
-      })),
-      updatedAt: ctx.receivedAt,
-    });
 
     ctx.log.info('Updated installation repository allowlist', {
       installation_id: data.installation.id,
@@ -492,18 +603,6 @@ export class WebhookIngestionService {
       };
     }
 
-    const firstPr = data.check_run.pull_requests[0];
-    if (!firstPr) {
-      ctx.log.info('Ignored check_run.rerequested without associated pull request');
-      return {
-        statusCode: 202,
-        outcome: 'ignored',
-        correlationId: ctx.correlationId,
-        deliveryId: ctx.deliveryId,
-        reason: 'no_pull_request',
-      };
-    }
-
     const installationStatus = await this.repository.getInstallationStatus(data.installation.id);
     if (installationStatus === 'suspended' || installationStatus === 'deleted') {
       return {
@@ -515,11 +614,54 @@ export class WebhookIngestionService {
       };
     }
 
+    if (this.repository.isRepositoryEnabled) {
+      const repoEnabled = await this.repository.isRepositoryEnabled(
+        data.installation.id,
+        data.repository.id,
+      );
+      if (!repoEnabled) {
+        return {
+          statusCode: 202,
+          outcome: 'ignored',
+          correlationId: ctx.correlationId,
+          deliveryId: ctx.deliveryId,
+          reason: 'repository_disabled',
+        };
+      }
+    }
+
+    let pullNumber = data.check_run.pull_requests[0]?.number;
+    let baseSha = data.check_run.pull_requests[0]?.base?.sha;
+
+    // Fork PR check_run webhooks often leave pull_requests empty; fall back to stored job lookup.
+    if (pullNumber === undefined && this.repository.findLatestJobByHeadSha) {
+      const priorJob = await this.repository.findLatestJobByHeadSha(
+        data.installation.id,
+        data.repository.id,
+        data.check_run.head_sha,
+      );
+      if (priorJob) {
+        pullNumber = priorJob.pullNumber;
+        baseSha = baseSha ?? priorJob.baseSha;
+      }
+    }
+
+    if (pullNumber === undefined) {
+      ctx.log.info('Ignored check_run.rerequested without associated pull request');
+      return {
+        statusCode: 202,
+        outcome: 'ignored',
+        correlationId: ctx.correlationId,
+        deliveryId: ctx.deliveryId,
+        reason: 'no_pull_request',
+      };
+    }
+
     const rerunProfile = `${this.reviewProfileVersion}-rerun-${ctx.deliveryId}`;
     const reviewId = buildReviewIdentity({
       installationId: data.installation.id,
       repositoryId: data.repository.id,
-      pullNumber: firstPr.number,
+      pullNumber,
       headSha: data.check_run.head_sha,
       reviewProfileVersion: rerunProfile,
     });
@@ -535,15 +677,17 @@ export class WebhookIngestionService {
       installationId: data.installation.id,
       repositoryId: data.repository.id,
       repositoryFullName: data.repository.full_name,
-      pullNumber: firstPr.number,
+      pullNumber,
       headSha: data.check_run.head_sha,
-      baseSha: 'rerequested',
+      baseSha: baseSha ?? 'rerequested',
       reviewProfileVersion: rerunProfile,
       receivedAt: ctx.receivedAt,
       deliveryTtlEpochSeconds: ctx.ttlEpochSeconds,
+      checkRunId: data.check_run.id,
     });
 
     if (txResult.status === 'duplicate') {
+      this.metrics?.increment('WebhookDuplicate');
       return {
         statusCode: 200,
         outcome: 'duplicate',
@@ -553,9 +697,11 @@ export class WebhookIngestionService {
       };
     }
 
+    this.metrics?.increment('WebhookAccepted');
     ctx.log.info('Enqueued check_run.rerequested review job', {
       review_id: reviewId,
-      pull_number: firstPr.number,
+      pull_number: pullNumber,
+      check_run_id: data.check_run.id,
     });
 
     return {

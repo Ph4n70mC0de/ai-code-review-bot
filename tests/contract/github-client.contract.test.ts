@@ -210,4 +210,102 @@ describe('OctokitGitHubClient contract tests against GitHub REST fixtures', () =
       retryAfterSeconds: 30,
     } satisfies Partial<AppError>);
   });
+
+  it('creates and updates Check Runs and submits consolidated multi-line PR reviews', async () => {
+    const { client, rest } = makeClient();
+    const created = await client.createOrUpdateCheckRun({
+      installationId: 10,
+      owner: 'Ph4n70mC0de',
+      repo: 'demo',
+      headSha: 'head999888777',
+      name: 'AI Code Review',
+      status: 'completed',
+      conclusion: 'neutral',
+      title: '1 finding',
+      summary: 'Summary text',
+    });
+    expect(created.checkRunId).toBe(801);
+    expect(rest.checks.create).toHaveBeenCalledTimes(1);
+
+    await client.createOrUpdateCheckRun({
+      installationId: 10,
+      owner: 'Ph4n70mC0de',
+      repo: 'demo',
+      headSha: 'head999888777',
+      name: 'AI Code Review',
+      checkRunId: 801,
+      status: 'completed',
+      conclusion: 'neutral',
+      title: '1 finding',
+      summary: 'Updated summary',
+    });
+    expect(rest.checks.update).toHaveBeenCalledTimes(1);
+
+    const review = await client.createPullRequestReview({
+      installationId: 10,
+      owner: 'Ph4n70mC0de',
+      repo: 'demo',
+      pullNumber: 42,
+      commitId: 'head999888777',
+      body: 'Advisory review',
+      event: 'COMMENT',
+      comments: [
+        {
+          path: 'src/auth/verify.ts',
+          startLine: 10,
+          startSide: 'RIGHT',
+          line: 12,
+          side: 'RIGHT',
+          body: 'Check token expiry',
+        },
+      ],
+    });
+    expect(review.reviewId).toBe(901);
+    expect(rest.pulls.createReview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'COMMENT',
+        comments: [
+          expect.objectContaining({
+            start_line: 10,
+            start_side: 'RIGHT',
+            line: 12,
+            side: 'RIGHT',
+          }),
+        ],
+      }),
+    );
+  });
+
+  it('invalidates cached installation token and retries once on HTTP 401', async () => {
+    const invalidate = vi.fn();
+    const getToken = vi
+      .fn()
+      .mockResolvedValueOnce('stale-token')
+      .mockResolvedValueOnce('fresh-token');
+    const getPull = vi
+      .fn()
+      .mockRejectedValueOnce({ status: 401, message: 'Bad credentials' })
+      .mockResolvedValueOnce({ data: prFixture });
+
+    const client = new OctokitGitHubClient({
+      tokenProvider: { getToken, invalidate },
+      createOctokit: () => ({
+        rest: {
+          pulls: { get: getPull, listFiles: vi.fn(), createReview: vi.fn() },
+          repos: { getContent: vi.fn() },
+          checks: { create: vi.fn(), update: vi.fn() },
+        },
+      }),
+    });
+
+    const snapshot = await client.getPullRequest({
+      installationId: 10,
+      owner: 'Ph4n70mC0de',
+      repo: 'demo',
+      pullNumber: 42,
+    });
+    expect(snapshot.headSha).toBe('head999888777');
+    expect(invalidate).toHaveBeenCalledWith(10);
+    expect(getToken).toHaveBeenCalledTimes(2);
+  });
 });

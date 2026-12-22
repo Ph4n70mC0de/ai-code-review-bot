@@ -61,6 +61,7 @@ export interface PreparedReviewFile {
   readonly patch: string;
   readonly parsedDiff: ParsedDiffPatch;
   readonly surroundingContext: string | null;
+  readonly rawContent?: string | undefined;
   readonly priorityScore: number;
   readonly estimatedTokens: number;
 }
@@ -99,6 +100,8 @@ export interface PullRequestReviewCommentInput {
   readonly path: string;
   readonly line: number;
   readonly side: DiffSide;
+  readonly startLine?: number | undefined;
+  readonly startSide?: DiffSide | undefined;
   readonly body: string;
 }
 

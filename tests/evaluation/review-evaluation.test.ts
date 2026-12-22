@@ -5,8 +5,10 @@ import {
   DEFAULT_OPENAI_MODEL,
   OpenAIReviewProvider,
 } from '../../src/adapters/ai/openai-review.provider.js';
+import { CuratedLearningResourceCatalogue } from '../../src/adapters/resources/curated-learning-resource.catalogue.js';
 import { BuiltInStaticAnalyzer } from '../../src/adapters/scanner/builtin-analyzer.js';
 import { AiReviewService } from '../../src/application/review-orchestrator/ai-review.service.js';
+import { FindingValidationService } from '../../src/application/review-orchestrator/finding-validation.service.js';
 import type {
   PreparedPullRequestContext,
   PreparedReviewFile,
@@ -106,6 +108,10 @@ describe('AI review evaluation benchmark (deterministic CI gate)', () => {
 
     const silentLogger = createLogger({ level: 'error', sink: () => undefined });
     const staticAnalyzer = new BuiltInStaticAnalyzer({ logger: silentLogger });
+    const validationService = new FindingValidationService({
+      resourceCatalogue: new CuratedLearningResourceCatalogue(),
+      logger: silentLogger,
+    });
     const results: EvaluatedCaseResult[] = [];
 
     for (const item of dataset.cases) {
@@ -148,16 +154,26 @@ describe('AI review evaluation benchmark (deterministic CI gate)', () => {
         logger: silentLogger,
       });
 
+      const evalContext = buildContextFromFixture(item);
       const execution = await service.execute({
         reviewId: `eval#${item.id}`,
         correlationId: `corr-eval-${item.id}`,
-        context: buildContextFromFixture(item),
+        context: evalContext,
+      });
+
+      const validation = await validationService.validateAndSelect({
+        reviewId: `eval#${item.id}`,
+        correlationId: `corr-eval-${item.id}`,
+        context: evalContext,
+        candidateFindings: execution.candidateFindings,
+        isPartialReview: execution.status === 'partial',
+        abstained: execution.abstained,
       });
 
       results.push({
         caseId: item.id,
         expected: item.expectedFindings,
-        predicted: execution.candidateFindings,
+        predicted: validation.publishedFindings,
         estimatedCostUsd: execution.usage?.estimatedCostUsd ?? 0,
         latencyMs: execution.usage?.durationMs ?? 0,
       });

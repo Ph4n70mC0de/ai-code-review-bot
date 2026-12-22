@@ -139,13 +139,45 @@ function extractOwasp(raw: string | readonly string[] | undefined): string | nul
 }
 
 function reconstructFileContentForScan(file: PreparedReviewFile): string {
-  if (file.surroundingContext && file.surroundingContext.trim().length > 0) {
-    return file.surroundingContext;
+  // Prefer exact raw file content for valid syntax and exact 1-based line numbers.
+  if (file.rawContent !== undefined && file.rawContent.length > 0) {
+    return file.rawContent;
   }
-  return file.parsedDiff.hunks
-    .flatMap((h) => h.lines.filter((l) => l.type !== 'delete').map((l) => l.content))
-    .join('\n');
+
+  // Fallback: place diff lines at their true 1-based newLineNumber indices (never write "42: ..." prefixes).
+  let maxLine = 0;
+  for (const hunk of file.parsedDiff.hunks) {
+    for (const line of hunk.lines) {
+      if (line.type !== 'delete' && line.newLineNumber !== null && line.newLineNumber > maxLine) {
+        maxLine = line.newLineNumber;
+      }
+    }
+  }
+
+  if (maxLine === 0) {
+    return '';
+  }
+
+  const lines = new Array<string>(maxLine).fill('');
+  for (const hunk of file.parsedDiff.hunks) {
+    for (const line of hunk.lines) {
+      if (line.type !== 'delete' && line.newLineNumber !== null && line.newLineNumber > 0) {
+        lines[line.newLineNumber - 1] = line.content;
+      }
+    }
+  }
+  return lines.join('\n');
 }
+
+const DEFAULT_LOCAL_RULES_PATH = path.resolve(
+  import.meta.dirname,
+  '..',
+  '..',
+  '..',
+  'resources',
+  'semgrep',
+  'rules.yml',
+);
 
 async function defaultSemgrepRunner(request: SemgrepRunRequest): Promise<SemgrepRunOutput> {
   const args = [
@@ -153,24 +185,49 @@ async function defaultSemgrepRunner(request: SemgrepRunRequest): Promise<Semgrep
     '--quiet',
     '--no-git-ignore',
     '--disable-version-check',
+    '--metrics=off',
+    '--no-autofix',
     '--config',
     request.rulesConfig,
     request.targetDir,
   ];
 
-  const { stdout, stderr } = await execFileAsync('semgrep', args, {
-    timeout: request.timeoutMs,
-    maxBuffer: 4 * 1024 * 1024,
-    env: request.env,
-    windowsHide: true,
-  });
+  try {
+    const { stdout, stderr } = await execFileAsync('semgrep', args, {
+      timeout: request.timeoutMs,
+      maxBuffer: 4 * 1024 * 1024,
+      env: request.env,
+      windowsHide: true,
+    });
 
-  return { exitCode: 0, stdout, stderr };
+    return { exitCode: 0, stdout, stderr };
+  } catch (error) {
+    // Semgrep exits with code 1 when findings are detected.
+    const err = error as { code?: unknown; stdout?: unknown; stderr?: unknown };
+    if (err.code === 1) {
+      return {
+        exitCode: 1,
+        stdout:
+          typeof err.stdout === 'string'
+            ? err.stdout
+            : Buffer.isBuffer(err.stdout)
+              ? err.stdout.toString('utf8')
+              : '',
+        stderr:
+          typeof err.stderr === 'string'
+            ? err.stderr
+            : Buffer.isBuffer(err.stderr)
+              ? err.stderr.toString('utf8')
+              : '',
+      };
+    }
+    throw error;
+  }
 }
 
 /**
  * Optional Semgrep CLI static-analysis adapter running in an isolated credential-free
- * environment, distinguishing missing CLI (`unavailable`) from errors (`failed`) and clean scans.
+ * environment with pinned local rules, distinguishing missing CLI (`unavailable`) from errors (`failed`).
  */
 export class SemgrepAdapter implements StaticAnalyzer {
   private readonly logger: Logger;
@@ -181,7 +238,8 @@ export class SemgrepAdapter implements StaticAnalyzer {
   constructor(options: SemgrepAdapterOptions) {
     this.logger = options.logger;
     this.runner = options.runner ?? defaultSemgrepRunner;
-    this.rulesConfig = options.rulesConfig ?? 'p/security-audit';
+    this.rulesConfig =
+      options.rulesConfig ?? process.env['SEMGREP_RULES_CONFIG'] ?? DEFAULT_LOCAL_RULES_PATH;
     this.timeoutMs = options.timeoutMs ?? 20_000;
   }
 

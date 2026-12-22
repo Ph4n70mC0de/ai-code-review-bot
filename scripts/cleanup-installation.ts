@@ -38,9 +38,12 @@ export function parseCleanupCliArgs(
       case '--installation-id':
         if (next !== undefined) {
           const parsed = Number(next);
-          if (Number.isInteger(parsed) && parsed > 0) {
-            installationId = parsed;
+          if (!Number.isInteger(parsed) || parsed <= 0) {
+            throw new Error(
+              `Invalid --installation-id value: "${next}". Expected a positive integer.`,
+            );
           }
+          installationId = parsed;
           i += 1;
         }
         break;
@@ -65,9 +68,12 @@ export function parseCleanupCliArgs(
       case '--retention-days':
         if (next !== undefined) {
           const parsed = Number(next);
-          if (Number.isInteger(parsed) && parsed > 0) {
-            retentionDays = parsed;
+          if (!Number.isInteger(parsed) || parsed <= 0) {
+            throw new Error(
+              `Invalid --retention-days value: "${next}". Expected a positive integer.`,
+            );
           }
+          retentionDays = parsed;
           i += 1;
         }
         break;

@@ -71,6 +71,15 @@ export const InstallationWebhookSchema = z.object({
       login: z.string().min(1),
     }),
   }),
+  repositories: z
+    .array(
+      z.object({
+        id: z.number().int().positive(),
+        full_name: z.string().min(1),
+      }),
+    )
+    .optional()
+    .default([]),
 });
 
 const RepoItemSchema = z.object({
@@ -103,6 +112,11 @@ export const CheckRunWebhookSchema = z.object({
       .array(
         z.object({
           number: z.number().int().positive(),
+          base: z
+            .object({
+              sha: z.string().min(1).optional(),
+            })
+            .optional(),
         }),
       )
       .optional()
@@ -123,6 +137,8 @@ export const ReviewQueueMessageSchema = z.object({
   baseSha: z.string().min(1),
   reviewProfileVersion: z.string().min(1),
   enqueuedAt: z.string().min(1),
+  checkRunId: z.number().int().positive().optional(),
+  publicationVersion: z.string().min(1).optional(),
 });
 
 export type ReviewQueueMessageParsed = z.infer<typeof ReviewQueueMessageSchema>;

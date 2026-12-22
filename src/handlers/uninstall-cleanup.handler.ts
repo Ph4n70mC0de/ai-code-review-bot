@@ -40,7 +40,8 @@ export function createUninstallCleanupHandler(
     const processedInstallations = new Set<number>();
 
     for (const record of records) {
-      const eventId = record.eventID ?? '';
+      const failureId = record.dynamodb?.SequenceNumber ?? record.eventID ?? '';
+      const eventId = record.eventID ?? failureId;
       if (record.eventName !== 'INSERT' && record.eventName !== 'MODIFY') {
         continue;
       }
@@ -80,8 +81,8 @@ export function createUninstallCleanupHandler(
           event_id: eventId,
           error,
         });
-        if (eventId.length > 0) {
-          batchItemFailures.push({ itemIdentifier: eventId });
+        if (failureId.length > 0) {
+          batchItemFailures.push({ itemIdentifier: failureId });
         }
       }
     }

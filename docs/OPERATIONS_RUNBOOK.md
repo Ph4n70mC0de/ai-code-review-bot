@@ -5,9 +5,9 @@ This runbook documents production and staging procedures for the AWS serverless 
 ## Resource Inventory Reference
 
 - **HTTP Ingress:** API Gateway HTTP API (`WebhookHttpApi`: `POST /webhooks/github`, `GET /health`)
-- **Lambdas:** `WebhookFunction`, `OutboxDispatcherFunction`, `OutboxReconcilerFunction`, `ReviewWorkerFunction`
+- **Lambdas:** `WebhookFunction`, `OutboxDispatcherFunction`, `OutboxReconcilerFunction`, `ReviewWorkerFunction`, `UninstallCleanupFunction`
 - **Queues:** `ReviewQueue` (Standard SQS), `ReviewDeadLetterQueue` (`maxReceiveCount: 5`), `OutboxStreamDeadLetterQueue`
-- **Database:** DynamoDB `ReviewJobsTable` (single table with `GSI1` and DynamoDB Streams)
+- **Database:** DynamoDB `ReviewJobsTable` (single table with `GSI1`, `GSI2`, and DynamoDB Streams)
 - **Secrets Manager Entries:**
   - `GithubWebhookSecret` (referenced by `WebhookFunction` via `GITHUB_WEBHOOK_SECRET_ARN`)
   - `GithubAppPrivateKeySecret` (JSON `{ "appId": <id>, "privateKey": "<PEM>" }`, read by `ReviewWorkerFunction` via `GITHUB_APP_PRIVATE_KEY_SECRET_ARN`)
@@ -86,7 +86,7 @@ This runbook documents production and staging procedures for the AWS serverless 
 
 - **Trigger:** A GitHub Check Run remains `queued` or `in_progress` after a job reaches `CANCELLED`, `SKIPPED`, `SUPERSEDED`, or `FAILED_PERMANENT`.
 - **Procedure:**
-  1. Query `ReviewJobsTable` by `review_id` (`pk = REVIEW#<reviewId>`) to confirm the job's terminal state and `lastErrorCode`.
+  1. Query `ReviewJobsTable` by `review_id` (`pk = <reviewId>`, `sk = JOB`) to confirm the job's terminal state and `lastErrorCode`.
   2. Using the App installation token, call `PATCH /repos/{owner}/{repo}/check-runs/{check_run_id}` (or post a completed `neutral` Check Run for `headSha` named `AI Code Review`) explaining that analysis was superseded or terminated cleanly without leaving contributors blocked on a pending check.
 
 ## 8. Installation Removal and Data Deletion
