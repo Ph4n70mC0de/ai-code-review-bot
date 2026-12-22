@@ -11,7 +11,6 @@ import {
 import type { PreparedPullRequestContext } from '../../domain/review/context.types.js';
 import type { LearningResource } from '../../schemas/learning-resource.schema.js';
 import type { Logger } from '../../shared/logger.js';
-import type { MetricsEmitter } from '../../shared/metrics.js';
 import type { LearningResourceCatalogue } from './resource-catalogue.port.js';
 
 const DEFAULT_MAX_RESOURCES_PER_FINDING = 2;
@@ -21,7 +20,6 @@ export interface FindingValidationServiceOptions {
   readonly defaultPolicy?: PublicationPolicyConfig | undefined;
   readonly maxResourcesPerFinding?: number | undefined;
   readonly logger?: Logger | undefined;
-  readonly metrics?: MetricsEmitter | undefined;
 }
 
 export interface ValidateAndSelectInput {
@@ -50,7 +48,6 @@ export class FindingValidationService {
   private readonly defaultPolicy: PublicationPolicyConfig | undefined;
   private readonly maxResourcesPerFinding: number;
   private readonly logger: Logger | undefined;
-  private readonly metrics: MetricsEmitter | undefined;
 
   constructor(options: FindingValidationServiceOptions) {
     this.resourceCatalogue = options.resourceCatalogue;
@@ -58,7 +55,6 @@ export class FindingValidationService {
     this.maxResourcesPerFinding =
       options.maxResourcesPerFinding ?? DEFAULT_MAX_RESOURCES_PER_FINDING;
     this.logger = options.logger;
-    this.metrics = options.metrics;
   }
 
   async validateAndSelect(input: ValidateAndSelectInput): Promise<ValidateAndSelectResult> {
@@ -87,12 +83,6 @@ export class FindingValidationService {
       abstained: input.abstained,
       policy: input.policy ?? this.defaultPolicy,
     });
-
-    this.metrics?.emit([
-      { name: 'FindingsPublished', value: selection.publishedFindings.length, unit: 'Count' },
-      { name: 'FindingsInline', value: selection.inlineFindings.length, unit: 'Count' },
-      { name: 'FindingsSuppressed', value: selection.suppressedFindings.length, unit: 'Count' },
-    ]);
 
     this.logger?.info('Finding validation and publication selection completed', {
       review_id: input.reviewId,

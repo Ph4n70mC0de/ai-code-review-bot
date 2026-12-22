@@ -143,7 +143,11 @@ export class OctokitGitHubClient implements GitHubClient {
     this.tokenProvider = options.tokenProvider;
     this.createOctokit =
       options.createOctokit ??
-      ((token: string) => new Octokit({ auth: token }) as unknown as OctokitLike);
+      ((token: string) =>
+        new Octokit({
+          auth: token,
+          request: { timeout: 15_000 },
+        }) as unknown as OctokitLike);
     this.maxFilePages = options.maxFilePages ?? DEFAULT_MAX_FILE_PAGES;
     this.maxFilesCapacity = this.maxFilePages * FILES_PER_PAGE;
     this.maxFileSizeBytes = options.maxFileSizeBytes ?? DEFAULT_MAX_FILE_SIZE_BYTES;
@@ -153,12 +157,27 @@ export class OctokitGitHubClient implements GitHubClient {
     try {
       return await this.tokenProvider.getToken(installationId);
     } catch (error) {
-      // Map Octokit HTTP errors (e.g., 429/5xx during token minting) while letting AWS SDK errors pass through.
-      const status =
-        typeof error === 'object' && error !== null
-          ? (error as { status?: unknown }).status
-          : undefined;
-      if (typeof status === 'number') {
+      // Map Octokit HTTP errors (e.g., 429/5xx) and fetch network errors while letting AWS SDK errors pass through.
+      const errObj = (typeof error === 'object' && error !== null ? error : {}) as {
+        status?: unknown;
+        $metadata?: unknown;
+        name?: unknown;
+        code?: unknown;
+        cause?: { code?: unknown } | undefined;
+      };
+      if (errObj.$metadata !== undefined) {
+        throw error;
+      }
+      const errCode = typeof errObj.code === 'string' ? errObj.code : errObj.cause?.code;
+      const isNetworkError =
+        errObj.name === 'AbortError' ||
+        errObj.name === 'TimeoutError' ||
+        errObj.name === 'TypeError' ||
+        errCode === 'ETIMEDOUT' ||
+        errCode === 'ECONNRESET' ||
+        errCode === 'ENOTFOUND' ||
+        errCode === 'EAI_AGAIN';
+      if (typeof errObj.status === 'number' || isNetworkError) {
         throw mapGitHubError(error);
       }
       throw error;

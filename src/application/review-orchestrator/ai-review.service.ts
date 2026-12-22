@@ -1,7 +1,7 @@
 import type { CandidateFinding } from '../../domain/finding/types.js';
 import type { PreparedPullRequestContext } from '../../domain/review/context.types.js';
 import { getReviewPromptDefinition } from '../../prompts/prompt-versions.js';
-import { isAppError } from '../../shared/errors.js';
+import { AppError, isAppError } from '../../shared/errors.js';
 import type { Logger } from '../../shared/logger.js';
 import type { MetricsEmitter } from '../../shared/metrics.js';
 import { DEFAULT_MAX_INPUT_TOKENS, buildReviewPrompt } from './prompt-builder.js';
@@ -9,6 +9,8 @@ import type { ReviewProvider, ReviewUsageMetrics } from './review-provider.port.
 import type { StaticAnalysisResult, StaticAnalyzer } from './scanner.port.js';
 
 const DEFAULT_MAX_OUTPUT_TOKENS = 4096;
+const CONSERVATIVE_INPUT_USD_PER_MILLION = 2.5;
+const CONSERVATIVE_OUTPUT_USD_PER_MILLION = 10.0;
 
 export interface BudgetTrackerPort {
   recordCost(costUsd: number, nowMs?: number): void | Promise<void>;
@@ -32,8 +34,9 @@ export class AiProviderCircuitBreaker {
       return false;
     }
     if (nowMs >= this.openUntilMs) {
+      // Half-open probe: permit one attempt; a single failure immediately re-opens the breaker.
       this.openUntilMs = 0;
-      this.consecutiveFailures = 0;
+      this.consecutiveFailures = Math.max(0, this.failureThreshold - 1);
       return false;
     }
     return true;
@@ -238,11 +241,20 @@ export class AiReviewService {
 
     if (this.circuitBreaker.isOpen()) {
       appendUniqueReason(partialReasons, 'ai_circuit_breaker_open');
+      this.metrics?.increment('AiProviderError', 1, { reason: 'circuit_breaker_open' });
       this.logger?.warn('AI provider circuit breaker open; returning deterministic findings only', {
         review_id: input.reviewId,
         correlation_id: input.correlationId,
         static_findings_count: staticResult.findings.length,
       });
+
+      if (!this.allowPartialFallbackOnAiFailure) {
+        throw new AppError({
+          code: 'AI_PROVIDER_UNAVAILABLE',
+          retryClass: 'retryable',
+          message: 'AI provider circuit breaker is open.',
+        });
+      }
 
       return {
         status: 'partial',
@@ -307,6 +319,43 @@ export class AiReviewService {
       appendUniqueReason(partialReasons, 'prompt_context_truncated');
     }
 
+    if (maxEstimatedCostUsd !== undefined) {
+      const upperBoundCostUsd =
+        (builtPrompt.estimatedInputTokens / 1_000_000) * CONSERVATIVE_INPUT_USD_PER_MILLION +
+        (maxOutputTokens / 1_000_000) * CONSERVATIVE_OUTPUT_USD_PER_MILLION;
+      if (upperBoundCostUsd > maxEstimatedCostUsd && builtPrompt.estimatedInputTokens > 0) {
+        const estimatedInputOnlyUsd =
+          (builtPrompt.estimatedInputTokens / 1_000_000) * CONSERVATIVE_INPUT_USD_PER_MILLION;
+        if (estimatedInputOnlyUsd > maxEstimatedCostUsd) {
+          appendUniqueReason(partialReasons, 'per_review_cost_budget_exceeded');
+          this.logger?.warn('AI review skipped pre-call due to per-review cost cap', {
+            review_id: input.reviewId,
+            correlation_id: input.correlationId,
+            estimated_input_cost_usd: estimatedInputOnlyUsd,
+            max_estimated_cost_usd: maxEstimatedCostUsd,
+          });
+          return {
+            status: 'partial',
+            aiStatus: 'skipped_budget',
+            promptVersion: builtPrompt.promptVersion,
+            summary:
+              'AI review skipped because estimated cost exceeded the per-review budget cap; deterministic static analysis findings were preserved.',
+            staticResult,
+            staticFindings: staticResult.findings,
+            aiFindings: [],
+            candidateFindings: staticResult.findings,
+            usage: null,
+            partialReasons,
+            truncatedFilePaths: builtPrompt.truncatedFilePaths,
+            abstained: false,
+            abstentionReason: null,
+            scannerDurationMs,
+            aiDurationMs: 0,
+          };
+        }
+      }
+    }
+
     try {
       const aiResult = await this.reviewProvider.analyze({
         reviewId: input.reviewId,
@@ -318,7 +367,14 @@ export class AiReviewService {
       });
 
       if (this.budgetTracker) {
-        await this.budgetTracker.recordCost(aiResult.usage.estimatedCostUsd);
+        try {
+          await this.budgetTracker.recordCost(aiResult.usage.estimatedCostUsd);
+        } catch (budgetErr) {
+          this.logger?.warn('Failed to persist AI spend in budgetTracker; continuing', {
+            review_id: input.reviewId,
+            error: budgetErr,
+          });
+        }
       }
       this.circuitBreaker.recordSuccess();
 
@@ -383,12 +439,19 @@ export class AiReviewService {
         aiDurationMs: aiResult.usage.durationMs,
       };
     } catch (error) {
-      if (
-        isAppError(error) &&
-        typeof error.metadata?.['estimatedCostUsd'] === 'number' &&
-        this.budgetTracker
-      ) {
-        await this.budgetTracker.recordCost(error.metadata['estimatedCostUsd']);
+      if (isAppError(error) && typeof error.metadata?.['estimatedCostUsd'] === 'number') {
+        const spentCost = error.metadata['estimatedCostUsd'];
+        this.metrics?.emit([{ name: 'AiEstimatedCostUsd', value: spentCost, unit: 'None' }]);
+        if (this.budgetTracker) {
+          try {
+            await this.budgetTracker.recordCost(spentCost);
+          } catch (budgetErr) {
+            this.logger?.warn('Failed to persist failed-call AI spend in budgetTracker', {
+              review_id: input.reviewId,
+              error: budgetErr,
+            });
+          }
+        }
       }
 
       if (isAppError(error) && error.code === 'AI_PROVIDER_RATE_LIMITED') {

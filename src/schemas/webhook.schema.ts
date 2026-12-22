@@ -88,7 +88,7 @@ const RepoItemSchema = z.object({
 });
 
 export const InstallationRepositoriesWebhookSchema = z.object({
-  action: z.enum(['added', 'removed']),
+  action: z.string().min(1),
   installation: z.object({
     id: z.number().int().positive(),
   }),

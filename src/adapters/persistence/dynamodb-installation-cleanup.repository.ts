@@ -41,7 +41,8 @@ function isInstallationEntityType(value: unknown): value is InstallationItemEnti
     value === 'REVIEW_JOB' ||
     value === 'OUTBOX' ||
     value === 'PUBLICATION' ||
-    value === 'REVIEW_USAGE'
+    value === 'REVIEW_USAGE' ||
+    value === 'UNIQUE_PR_WEEK'
   );
 }
 
@@ -151,20 +152,28 @@ export class DynamoDbInstallationCleanupRepository implements InstallationCleanu
   }
 
   async applyRetentionTtl(input: ApplyRetentionTtlInput): Promise<void> {
-    await this.docClient.send(
-      new UpdateCommand({
-        TableName: this.tableName,
-        Key: { pk: input.pk, sk: input.sk },
-        UpdateExpression: 'SET #ttl = :ttl, updatedAt = :now',
-        ExpressionAttributeNames: {
-          '#ttl': 'ttl',
-        },
-        ExpressionAttributeValues: {
-          ':ttl': input.ttlEpochSeconds,
-          ':now': input.updatedAt,
-        },
-      }),
-    );
+    try {
+      await this.docClient.send(
+        new UpdateCommand({
+          TableName: this.tableName,
+          Key: { pk: input.pk, sk: input.sk },
+          UpdateExpression: 'SET #ttl = :ttl, updatedAt = :now',
+          ConditionExpression: 'attribute_exists(pk)',
+          ExpressionAttributeNames: {
+            '#ttl': 'ttl',
+          },
+          ExpressionAttributeValues: {
+            ':ttl': input.ttlEpochSeconds,
+            ':now': input.updatedAt,
+          },
+        }),
+      );
+    } catch (error) {
+      if (isConditionalCheckFailed(error)) {
+        return;
+      }
+      throw error;
+    }
   }
 
   async deleteItem(key: { readonly pk: string; readonly sk: string }): Promise<void> {

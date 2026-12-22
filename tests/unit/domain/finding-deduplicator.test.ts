@@ -94,4 +94,46 @@ describe('deduplicateValidatedFindings', () => {
     expect(result.mergedDuplicatesCount).toBe(0);
     expect(result.findings).toHaveLength(3);
   });
+
+  it('keeps distinct overlapping non-security findings with null cwe_id separate and recognizes local.* rule IDs', () => {
+    const nullCheck = makeValidated({
+      finding_id: '555555555555555555555555',
+      rule_id: 'ai.correctness.1',
+      category: 'correctness',
+      cwe_id: null,
+      title: 'Missing null check on user object',
+      line_start: 10,
+      line_end: 30,
+      source: ['ai'],
+    });
+    const offByOne = makeValidated({
+      finding_id: '666666666666666666666666',
+      rule_id: 'ai.correctness.2',
+      category: 'correctness',
+      cwe_id: null,
+      title: 'Off-by-one error in loop condition',
+      line_start: 15,
+      line_end: 20,
+      source: ['ai'],
+    });
+
+    const distinctResult = deduplicateValidatedFindings([nullCheck, offByOne]);
+    expect(distinctResult.mergedDuplicatesCount).toBe(0);
+    expect(distinctResult.findings).toHaveLength(2);
+
+    const localStatic = makeValidated({
+      rule_id: 'local.py.unsafe-deserialization',
+      cwe_id: 'CWE-502',
+      source: ['static-analysis'],
+    });
+    const aiMatch = makeValidated({
+      finding_id: '777777777777777777777777',
+      rule_id: 'CWE-502',
+      cwe_id: 'CWE-502',
+      source: ['ai'],
+    });
+    const mergedLocal = deduplicateValidatedFindings([aiMatch, localStatic]);
+    expect(mergedLocal.mergedDuplicatesCount).toBe(1);
+    expect(mergedLocal.findings[0]?.rule_id).toBe('local.py.unsafe-deserialization');
+  });
 });

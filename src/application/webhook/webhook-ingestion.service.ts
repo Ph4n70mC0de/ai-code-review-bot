@@ -358,7 +358,17 @@ export class WebhookIngestionService {
       this.repository.getJobStatus
     ) {
       const existingStatus = await this.repository.getJobStatus(reviewId);
-      if (existingStatus === 'CANCELLED') {
+      const latestForHead = this.repository.findLatestJobByHeadSha
+        ? await this.repository.findLatestJobByHeadSha(
+            data.installation.id,
+            data.repository.id,
+            data.pull_request.head.sha,
+          )
+        : null;
+      const alreadyCompleted =
+        latestForHead?.pullNumber === data.pull_request.number &&
+        (latestForHead.status === 'COMPLETED' || latestForHead.status === 'COMPLETED_NO_FINDINGS');
+      if (existingStatus === 'CANCELLED' && !alreadyCompleted) {
         effectiveProfile = `${this.reviewProfileVersion}-reopen-${ctx.deliveryId}`;
         reviewId = buildReviewIdentity({
           installationId: data.installation.id,
@@ -555,6 +565,19 @@ export class WebhookIngestionService {
     }
 
     const data = parsed.data;
+    if (data.action !== 'added' && data.action !== 'removed') {
+      ctx.log.info('Ignoring unsupported installation_repositories action', {
+        action: data.action,
+      });
+      return {
+        statusCode: 202,
+        outcome: 'ignored',
+        correlationId: ctx.correlationId,
+        deliveryId: ctx.deliveryId,
+        reason: `unsupported_installation_repositories_action:${data.action}`,
+      };
+    }
+
     const removedRepos = data.repositories_removed.map((r) => ({
       repositoryId: r.id,
       fullName: r.full_name,

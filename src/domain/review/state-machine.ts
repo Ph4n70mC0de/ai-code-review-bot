@@ -18,13 +18,23 @@ export const TERMINAL_JOB_STATES: ReadonlySet<ReviewJobState> = new Set<ReviewJo
  */
 export const ALLOWED_JOB_TRANSITIONS: Readonly<Record<ReviewJobState, readonly ReviewJobState[]>> =
   {
-    RECEIVED: ['QUEUED', 'IGNORED', 'DUPLICATE'],
-    QUEUED: ['FETCHING_CONTEXT', 'FAILED_RETRYABLE', 'CANCELLED', 'SUPERSEDED'],
+    RECEIVED: ['QUEUED', 'IGNORED', 'DUPLICATE', 'CANCELLED'],
+    QUEUED: [
+      'FETCHING_CONTEXT',
+      'FAILED_RETRYABLE',
+      'CANCELLED',
+      'SUPERSEDED',
+      'COMPLETED',
+      'COMPLETED_NO_FINDINGS',
+      'PARTIAL',
+    ],
     FETCHING_CONTEXT: [
       'ANALYZING',
       'SKIPPED',
       'FAILED_RETRYABLE',
       'FAILED_PERMANENT',
+      'COMPLETED',
+      'COMPLETED_NO_FINDINGS',
       'PARTIAL',
       'CANCELLED',
       'SUPERSEDED',
@@ -33,12 +43,15 @@ export const ALLOWED_JOB_TRANSITIONS: Readonly<Record<ReviewJobState, readonly R
       'VALIDATING',
       'FAILED_RETRYABLE',
       'FAILED_PERMANENT',
+      'COMPLETED',
+      'COMPLETED_NO_FINDINGS',
       'PARTIAL',
       'CANCELLED',
       'SUPERSEDED',
     ],
     VALIDATING: [
       'PUBLISHING',
+      'COMPLETED',
       'COMPLETED_NO_FINDINGS',
       'FAILED_RETRYABLE',
       'FAILED_PERMANENT',
@@ -104,6 +117,10 @@ export function assertValidJobTransition(from: ReviewJobState, to: ReviewJobStat
  */
 export const OPERATOR_REPLAYABLE_STATES: ReadonlySet<ReviewJobState> = new Set<ReviewJobState>([
   'QUEUED',
+  'FETCHING_CONTEXT',
+  'ANALYZING',
+  'VALIDATING',
+  'PUBLISHING',
   'FAILED_RETRYABLE',
   'FAILED_PERMANENT',
   'PARTIAL',

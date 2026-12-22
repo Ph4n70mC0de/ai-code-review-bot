@@ -9,7 +9,11 @@ import { redactUntrustedText } from '../../shared/redaction.js';
 
 export const DEFAULT_MAX_INPUT_TOKENS = 24_000;
 const MAX_PR_BODY_CHARS = 1500;
-const DELIMITER_BREAKOUT_PATTERN = /<(\/?(?:untrusted_pr_data|static_analysis_signals))/gi;
+const MAX_STATIC_SIGNALS_IN_PROMPT = 25;
+const MAX_SIGNAL_TITLE_CHARS = 140;
+const MAX_SIGNAL_EVIDENCE_CHARS = 240;
+const DELIMITER_BREAKOUT_PATTERN =
+  /<(\/?(?:untrusted_pr_data|static_analysis_signals|previous_invalid_output))/gi;
 
 export interface BuildReviewPromptInput {
   readonly context: PreparedPullRequestContext;
@@ -73,15 +77,16 @@ function sanitizeUntrustedField(raw: string, redactionTracker: { count: number }
 function formatStaticSignals(
   signals: readonly SanitizedStaticSignal[],
   includedPaths: ReadonlySet<string>,
+  maxSignals: number = MAX_STATIC_SIGNALS_IN_PROMPT,
 ): string {
-  const relevant = signals.filter((s) => includedPaths.has(s.path));
+  const relevant = signals.filter((s) => includedPaths.has(s.path)).slice(0, maxSignals);
   if (relevant.length === 0) {
     return '<static_analysis_signals>\nNone.\n</static_analysis_signals>';
   }
 
   const lines = relevant.map(
     (signal) =>
-      `- [${signal.severity.toUpperCase()}] (${signal.ruleId}) ${signal.path}:${String(signal.lineStart)}-${String(signal.lineEnd)} cwe=${signal.cweId} | ${signal.title} | evidence: ${signal.evidence}`,
+      `- [${signal.severity.toUpperCase()}] (${signal.ruleId}) ${signal.path}:${String(signal.lineStart)}-${String(signal.lineEnd)} cwe=${signal.cweId} | ${signal.title.slice(0, MAX_SIGNAL_TITLE_CHARS)} | evidence: ${signal.evidence.slice(0, MAX_SIGNAL_EVIDENCE_CHARS)}`,
   );
 
   return ['<static_analysis_signals>', ...lines, '</static_analysis_signals>'].join('\n');

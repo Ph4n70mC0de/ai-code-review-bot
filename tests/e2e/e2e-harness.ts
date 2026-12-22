@@ -127,67 +127,73 @@ export class InMemoryPlatformRepository
       action: input.action,
     });
 
-    if (!this.jobs.has(input.reviewId)) {
-      this.jobs.set(input.reviewId, {
-        reviewId: input.reviewId,
-        deliveryId: input.deliveryId,
-        correlationId: input.correlationId,
-        installationId: input.installationId,
-        repositoryId: input.repositoryId,
-        repositoryFullName: input.repositoryFullName,
-        pullNumber: input.pullNumber,
-        headSha: input.headSha,
-        baseSha: input.baseSha,
-        reviewProfileVersion: input.reviewProfileVersion,
-        status: 'QUEUED',
-        attemptCount: 0,
-        createdAt: input.receivedAt,
-        updatedAt: input.receivedAt,
-      });
-
-      const queueMessage: ReviewQueueMessage = {
+    if (this.jobs.has(input.reviewId)) {
+      return Promise.resolve({
+        status: 'duplicate',
         reviewId: input.reviewId,
         outboxId: input.outboxId,
-        deliveryId: input.deliveryId,
-        correlationId: input.correlationId,
-        installationId: input.installationId,
-        repositoryId: input.repositoryId,
-        repositoryFullName: input.repositoryFullName,
-        pullNumber: input.pullNumber,
-        headSha: input.headSha,
-        baseSha: input.baseSha,
-        reviewProfileVersion: input.reviewProfileVersion,
-        enqueuedAt: input.receivedAt,
-      };
-
-      this.outbox.set(input.outboxId, {
-        message: queueMessage,
-        createdAt: input.receivedAt,
-        attemptCount: 0,
-      });
-
-      this.pendingStreamRecords.push({
-        eventID: `stream-${randomUUID()}`,
-        eventName: 'INSERT',
-        dynamodb: {
-          NewImage: {
-            entityType: { S: 'OUTBOX' },
-            reviewId: { S: queueMessage.reviewId },
-            outboxId: { S: queueMessage.outboxId },
-            deliveryId: { S: queueMessage.deliveryId },
-            correlationId: { S: queueMessage.correlationId },
-            installationId: { N: String(queueMessage.installationId) },
-            repositoryId: { N: String(queueMessage.repositoryId) },
-            repositoryFullName: { S: queueMessage.repositoryFullName },
-            pullNumber: { N: String(queueMessage.pullNumber) },
-            headSha: { S: queueMessage.headSha },
-            baseSha: { S: queueMessage.baseSha },
-            reviewProfileVersion: { S: queueMessage.reviewProfileVersion },
-            enqueuedAt: { S: queueMessage.enqueuedAt },
-          },
-        },
       });
     }
+
+    this.jobs.set(input.reviewId, {
+      reviewId: input.reviewId,
+      deliveryId: input.deliveryId,
+      correlationId: input.correlationId,
+      installationId: input.installationId,
+      repositoryId: input.repositoryId,
+      repositoryFullName: input.repositoryFullName,
+      pullNumber: input.pullNumber,
+      headSha: input.headSha,
+      baseSha: input.baseSha,
+      reviewProfileVersion: input.reviewProfileVersion,
+      status: 'QUEUED',
+      attemptCount: 0,
+      createdAt: input.receivedAt,
+      updatedAt: input.receivedAt,
+    });
+
+    const queueMessage: ReviewQueueMessage = {
+      reviewId: input.reviewId,
+      outboxId: input.outboxId,
+      deliveryId: input.deliveryId,
+      correlationId: input.correlationId,
+      installationId: input.installationId,
+      repositoryId: input.repositoryId,
+      repositoryFullName: input.repositoryFullName,
+      pullNumber: input.pullNumber,
+      headSha: input.headSha,
+      baseSha: input.baseSha,
+      reviewProfileVersion: input.reviewProfileVersion,
+      enqueuedAt: input.receivedAt,
+    };
+
+    this.outbox.set(input.outboxId, {
+      message: queueMessage,
+      createdAt: input.receivedAt,
+      attemptCount: 0,
+    });
+
+    this.pendingStreamRecords.push({
+      eventID: `stream-${randomUUID()}`,
+      eventName: 'INSERT',
+      dynamodb: {
+        NewImage: {
+          entityType: { S: 'OUTBOX' },
+          reviewId: { S: queueMessage.reviewId },
+          outboxId: { S: queueMessage.outboxId },
+          deliveryId: { S: queueMessage.deliveryId },
+          correlationId: { S: queueMessage.correlationId },
+          installationId: { N: String(queueMessage.installationId) },
+          repositoryId: { N: String(queueMessage.repositoryId) },
+          repositoryFullName: { S: queueMessage.repositoryFullName },
+          pullNumber: { N: String(queueMessage.pullNumber) },
+          headSha: { S: queueMessage.headSha },
+          baseSha: { S: queueMessage.baseSha },
+          reviewProfileVersion: { S: queueMessage.reviewProfileVersion },
+          enqueuedAt: { S: queueMessage.enqueuedAt },
+        },
+      },
+    });
 
     return Promise.resolve({
       status: 'created',

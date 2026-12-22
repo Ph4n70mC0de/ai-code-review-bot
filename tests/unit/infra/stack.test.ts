@@ -357,7 +357,8 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
     expect(workerSerialized).toContain('dynamodb:BatchGetItem');
     expect(workerSerialized).toContain('s3:GetObject');
     expect(workerSerialized).not.toContain('dynamodb:Query');
-    expect(workerSerialized).not.toContain('dynamodb:ConditionCheckItem');
+    expect(webhookSerialized).not.toContain('dynamodb:ConditionCheckItem');
+    expect(dispatcherSerialized).not.toContain('dynamodb:GetItem');
     expect(workerSerialized).not.toContain('dynamodb:Scan');
 
     // 5. Uninstall cleanup role: stream + GSI2 Query + Delete/Update/Put ONLY, NO Scan, NO Secrets Manager, NO S3
@@ -386,15 +387,45 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
     }
   });
 
-  it('provisions CloudWatch alarms for webhook, queue age, DLQs, worker health, and EMF application metrics', () => {
+  it('provisions SNS AlertsTopic, CloudWatch alarms for webhook/queue/DLQs/worker/cost/EMF, and FILL() completion rate math', () => {
     const template = synthesizeStack();
 
+    template.resourceCountIs('AWS::SNS::Topic', 1);
+    template.hasOutput('AlertsTopicArn', Match.anyValue());
+
     const alarms = template.findResources('AWS::CloudWatch::Alarm');
-    expect(Object.keys(alarms).length).toBeGreaterThanOrEqual(18);
+    expect(Object.keys(alarms).length).toBeGreaterThanOrEqual(20);
+    for (const alarm of Object.values(alarms)) {
+      const props = (alarm as { Properties?: { AlarmActions?: unknown[] } }).Properties;
+      expect(props?.AlarmActions?.length).toBeGreaterThanOrEqual(1);
+    }
+
     const serialized = JSON.stringify(alarms);
     expect(serialized).toContain('WebhookSignatureFailure');
     expect(serialized).toContain('AiEstimatedCostUsd');
+    expect(serialized).toContain('PerReviewCost');
     expect(serialized).toContain('ReviewCompletionRate');
+    expect(serialized).toContain('FILL(completed, 0)');
+    expect(serialized).toContain('UninstallCleanup');
+  });
+
+  it('retains tables and enables PITR in staging and production stacks', () => {
+    for (const envName of ['staging', 'production'] as const) {
+      const template = synthesizeStack(envName);
+      const tables = template.findResources('AWS::DynamoDB::Table');
+      for (const table of Object.values(tables)) {
+        const res = table as {
+          DeletionPolicy?: string;
+          Properties?: {
+            PointInTimeRecoverySpecification?: { PointInTimeRecoveryEnabled?: boolean };
+          };
+        };
+        expect(res.DeletionPolicy).toBe('Retain');
+        expect(res.Properties?.PointInTimeRecoverySpecification?.PointInTimeRecoveryEnabled).toBe(
+          true,
+        );
+      }
+    }
   });
 
   it('provisions a CloudWatch operational dashboard covering queue depth, latency, errors, and DLQs', () => {

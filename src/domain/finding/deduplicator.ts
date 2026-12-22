@@ -15,7 +15,35 @@ const SEVERITY_RANK: Readonly<Record<FindingSeverity, number>> = {
 };
 
 function isDeterministicRuleId(ruleId: string | undefined): boolean {
-  return ruleId !== undefined && (ruleId.startsWith('builtin.') || ruleId.startsWith('semgrep.'));
+  return (
+    ruleId !== undefined &&
+    (ruleId.startsWith('builtin.') ||
+      ruleId.startsWith('semgrep.') ||
+      ruleId.startsWith('local.') ||
+      ruleId.startsWith('resources.semgrep.'))
+  );
+}
+
+function titleTokenJaccard(a: string, b: string): number {
+  const toSet = (s: string): Set<string> =>
+    new Set(
+      s
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((t) => t.length >= 3),
+    );
+  const setA = toSet(a);
+  const setB = toSet(b);
+  if (setA.size === 0 || setB.size === 0) {
+    return 0;
+  }
+  let intersection = 0;
+  for (const token of setA) {
+    if (setB.has(token)) {
+      intersection += 1;
+    }
+  }
+  return intersection / (setA.size + setB.size - intersection);
 }
 
 function linesWithinTolerance(
@@ -53,6 +81,17 @@ function areOverlappingFindings(a: ValidatedFinding, b: ValidatedFinding): boole
 
   if (mixedSources && linesWithinTolerance(a, b, 1) && isCompatibleCwe(a, b)) {
     return true;
+  }
+
+  if (a.cwe_id === null && b.cwe_id === null) {
+    if (a.rule_id !== undefined && a.rule_id === b.rule_id && linesWithinTolerance(a, b, 0)) {
+      return true;
+    }
+    return (
+      a.line_start === b.line_start &&
+      a.line_end === b.line_end &&
+      titleTokenJaccard(a.title, b.title) >= 0.4
+    );
   }
 
   return linesWithinTolerance(a, b, 0) && isCompatibleCwe(a, b);

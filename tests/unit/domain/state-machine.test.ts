@@ -75,7 +75,6 @@ describe('ReviewJob state machine', () => {
       ['SUPERSEDED', 'ANALYZING'],
       ['CANCELLED', 'QUEUED'],
       ['PUBLISHING', 'FETCHING_CONTEXT'],
-      ['QUEUED', 'COMPLETED'],
       ['FETCHING_CONTEXT', 'PUBLISHING'],
       ['ANALYZING', 'QUEUED'],
     ];
@@ -88,9 +87,20 @@ describe('ReviewJob state machine', () => {
     }
   });
 
-  it('classifies operator-replayable and uninstall-cancellable states strictly', () => {
+  it('allows idempotent publication reconciliation transitions and active-state replay', () => {
+    expect(canTransitionJobState('RECEIVED', 'CANCELLED')).toBe(true);
+    expect(canTransitionJobState('QUEUED', 'COMPLETED')).toBe(true);
+    expect(canTransitionJobState('QUEUED', 'PARTIAL')).toBe(true);
+    expect(canTransitionJobState('FETCHING_CONTEXT', 'COMPLETED')).toBe(true);
+    expect(canTransitionJobState('ANALYZING', 'COMPLETED')).toBe(true);
+    expect(canTransitionJobState('VALIDATING', 'COMPLETED')).toBe(true);
+
     const replayable: ReviewJobState[] = [
       'QUEUED',
+      'FETCHING_CONTEXT',
+      'ANALYZING',
+      'VALIDATING',
+      'PUBLISHING',
       'FAILED_RETRYABLE',
       'FAILED_PERMANENT',
       'PARTIAL',

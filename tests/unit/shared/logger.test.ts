@@ -126,4 +126,27 @@ describe('shared structured logger and redaction', () => {
     expect(String(safeSample['truncatedDiff'])).not.toContain('BEGIN RSA PRIVATE KEY');
     expect(String(safeSample['truncatedDiff'])).toContain('eval(x)');
   });
+
+  it('redacts escaped-newline, indented, and encrypted PEM private key bodies and sensitive key substrings', () => {
+    const redacted = redactSensitiveData({
+      escapedKey: 'const k = "-----BEGIN RSA PRIVATE KEY-----\\nMIIEpAIBAAKCAQEA1234567890abcdef";',
+      indentedDiff:
+        '+  -----BEGIN RSA PRIVATE KEY-----\n+  MIIEpAIBAAKCAQEA1234567890abcdef\n+const ok = 1;',
+      encryptedPem:
+        '-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,1234\n\nMIIEpAIBAAKCAQEA1234567890abcdef',
+      authorization_header: 'custom-auth-val',
+      set_cookie: 'session=abc',
+      app_jwt: 'header.payload.sig',
+      aws_access_key: 'test-value',
+    }) as Record<string, unknown>;
+
+    expect(String(redacted['escapedKey'])).not.toContain('MIIEpAIBAAKCAQEA');
+    expect(String(redacted['indentedDiff'])).not.toContain('MIIEpAIBAAKCAQEA');
+    expect(String(redacted['indentedDiff'])).toContain('const ok = 1;');
+    expect(String(redacted['encryptedPem'])).not.toContain('MIIEpAIBAAKCAQEA');
+    expect(redacted['authorization_header']).toBe('[REDACTED]');
+    expect(redacted['set_cookie']).toBe('[REDACTED]');
+    expect(redacted['app_jwt']).toBe('[REDACTED]');
+    expect(redacted['aws_access_key']).toBe('[REDACTED]');
+  });
 });

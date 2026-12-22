@@ -145,7 +145,11 @@ export class UninstallCleanupService {
         isCancellableOnUninstall(item.status),
     );
     const recordsToSetTtl = items.filter((item) => {
-      if (item.entityType === 'PUBLICATION' || item.entityType === 'REVIEW_USAGE') {
+      if (
+        item.entityType === 'PUBLICATION' ||
+        item.entityType === 'REVIEW_USAGE' ||
+        item.entityType === 'UNIQUE_PR_WEEK'
+      ) {
         return item.ttl === undefined || item.ttl > targetTtlEpochSeconds;
       }
       if (
@@ -228,6 +232,16 @@ export class UninstallCleanupService {
         updatedAt: executedAt,
       });
       recordsTtlUpdated += 1;
+    }
+
+    // Only operator CLI updates the INSTALLATION metadata TTL directly (avoiding stream recursion on webhook_uninstall).
+    if (input.trigger === 'operator_cli') {
+      await this.repository.applyRetentionTtl({
+        pk: `installation#${String(input.installationId)}`,
+        sk: 'METADATA',
+        ttlEpochSeconds: targetTtlEpochSeconds,
+        updatedAt: executedAt,
+      });
     }
 
     await this.repository.recordCleanupAudit({

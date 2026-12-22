@@ -15,6 +15,7 @@ import {
   RepositoryConfigSchema,
 } from '../../domain/policies/repository-config.js';
 import { buildInstallationItemsGsiKey } from '../../domain/review/idempotency.js';
+import { AppError } from '../../shared/errors.js';
 import type { DynamoDocumentClientLike } from './dynamodb-webhook.repository.js';
 
 const ONE_HOUR_SECONDS = 3_600;
@@ -56,16 +57,6 @@ function formatUtcHourBucket(epochMs: number): string {
 
 function formatUtcDayBucket(epochMs: number): string {
   return new Date(epochMs).toISOString().slice(0, 10); // YYYY-MM-DD
-}
-
-function formatIsoWeekKey(epochMs: number): string {
-  const date = new Date(epochMs);
-  const utcDate = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
-  const dayNum = utcDate.getUTCDay() || 7;
-  utcDate.setUTCDate(utcDate.getUTCDate() + 4 - dayNum);
-  const yearStart = new Date(Date.UTC(utcDate.getUTCFullYear(), 0, 1));
-  const weekNo = Math.ceil(((utcDate.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
-  return `${String(utcDate.getUTCFullYear())}-W${String(weekNo).padStart(2, '0')}`;
 }
 
 function isConditionalCheckFailed(error: unknown): boolean {
@@ -209,7 +200,7 @@ export class DynamoDbOperationalStore
       const jitterSeconds = Math.floor(Math.random() * 60);
       return {
         allowed: false,
-        retryAfterSeconds: Math.min(ONE_HOUR_SECONDS, baseRetrySeconds + jitterSeconds),
+        retryAfterSeconds: Math.min(ONE_HOUR_SECONDS + 60, baseRetrySeconds + jitterSeconds),
       };
     }
   }
@@ -248,8 +239,15 @@ export class DynamoDbOperationalStore
       pendingKeys.push({ pk: 'budget#global', sk: `DAY#${day}` });
     }
 
+    const backoffsMs = [50, 150, 300];
     let totalMicroUsd = 0;
-    for (let attempt = 0; attempt < 3 && pendingKeys.length > 0; attempt += 1) {
+    for (let attempt = 0; attempt <= backoffsMs.length && pendingKeys.length > 0; attempt += 1) {
+      if (attempt > 0) {
+        const delayMs = backoffsMs[attempt - 1] ?? 300;
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, delayMs);
+        });
+      }
       const result = (await this.docClient.send(
         new BatchGetCommand({
           RequestItems: {
@@ -269,6 +267,14 @@ export class DynamoDbOperationalStore
       }
 
       pendingKeys = result.UnprocessedKeys?.[this.tableName]?.Keys ?? [];
+    }
+
+    if (pendingKeys.length > 0) {
+      throw new AppError({
+        code: 'TRANSIENT_INFRA_ERROR',
+        retryClass: 'retryable',
+        message: 'DynamoDB BatchGetCommand left unprocessed cost-budget keys after retries.',
+      });
     }
 
     return Number((totalMicroUsd / MICRO_USD_SCALE).toFixed(8));
@@ -320,23 +326,29 @@ export class DynamoDbOperationalStore
     readonly pullNumber: number;
     readonly recordedAtMs: number;
   }): Promise<boolean> {
-    const weekKey = formatIsoWeekKey(input.recordedAtMs);
+    // True rolling 7-day deduplication (Section 19.4) instead of ISO calendar weeks.
+    const sevenDaysAgoMs = input.recordedAtMs - 7 * DAY_SECONDS * 1000;
     const ttl = Math.floor(input.recordedAtMs / 1000) + 14 * DAY_SECONDS;
     try {
       await this.docClient.send(
         new PutCommand({
           TableName: this.tableName,
           Item: {
-            pk: `pr-week#${String(input.installationId)}#${String(input.repositoryId)}#${String(input.pullNumber)}#${weekKey}`,
+            pk: `pr-unique#${String(input.installationId)}#${String(input.repositoryId)}#${String(input.pullNumber)}`,
             sk: 'REVIEWED',
             entityType: 'UNIQUE_PR_WEEK',
             installationId: input.installationId,
             repositoryId: input.repositoryId,
             pullNumber: input.pullNumber,
-            weekKey,
+            lastReviewedAtMs: input.recordedAtMs,
             ttl,
+            gsi2pk: buildInstallationItemsGsiKey(input.installationId),
+            gsi2sk: `UNIQUE_PR#${String(input.repositoryId)}#${String(input.pullNumber)}`,
           },
-          ConditionExpression: 'attribute_not_exists(pk)',
+          ConditionExpression: 'attribute_not_exists(pk) OR lastReviewedAtMs <= :sevenDaysAgoMs',
+          ExpressionAttributeValues: {
+            ':sevenDaysAgoMs': sevenDaysAgoMs,
+          },
         }),
       );
       return true;

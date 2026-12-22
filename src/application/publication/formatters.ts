@@ -47,7 +47,9 @@ function capText(text: string, maxChars: number): string {
   const fenceCount = head.split('```').length - 1;
   if (fenceCount % 2 === 1) {
     const fencedLimit = Math.max(0, maxChars - suffix.length - fenceClose.length);
-    head = `${text.slice(0, fencedLimit).trimEnd()}${fenceClose}`;
+    const fencedHead = text.slice(0, fencedLimit).trimEnd();
+    const fencedCount = fencedHead.split('```').length - 1;
+    head = fencedCount % 2 === 1 ? `${fencedHead}${fenceClose}` : fencedHead;
   }
   return `${head}${suffix}`.slice(0, maxChars);
 }
@@ -174,6 +176,30 @@ function formatFindingSummarySection(findings: readonly EnrichedFinding[]): stri
   return blocks.join('\n\n');
 }
 
+function formatOtherFindingsByCategory(findings: readonly EnrichedFinding[]): string {
+  if (findings.length === 0) {
+    return '_None._';
+  }
+  const byCategory = new Map<string, EnrichedFinding[]>();
+  for (const finding of findings) {
+    const list = byCategory.get(finding.category) ?? [];
+    list.push(finding);
+    byCategory.set(finding.category, list);
+  }
+  const sections: string[] = [];
+  for (const [category, items] of byCategory) {
+    sections.push(`#### Category: \`${category}\``, '', formatFindingSummarySection(items));
+  }
+  return sections.join('\n');
+}
+
+function formatCategoryBreakdown(countsByCategory: Readonly<Record<string, number>>): string {
+  const parts = Object.entries(countsByCategory)
+    .filter(([, count]) => count > 0)
+    .map(([category, count]) => `${category}: ${String(count)}`);
+  return parts.length > 0 ? parts.join(', ') : 'none';
+}
+
 function collectDeduplicatedResources(findings: readonly EnrichedFinding[]): LearningResource[] {
   const seen = new Set<string>();
   const collected: LearningResource[] = [];
@@ -211,10 +237,12 @@ export function formatCheckRunOutput(input: FormatCheckRunInput): FormattedCheck
 
   const title = buildCheckRunTitle(published.length, validationResult.countsBySeverity, isPartial);
 
+  const categoryBreakdown = formatCategoryBreakdown(validationResult.countsByCategory);
   const summary = capText(
     [
       `**Scope:** Reviewed ${String(context.files.length)} eligible file(s) (${String(context.totalChangedLines)} changed lines); skipped ${String(context.skippedFiles.length)} file(s).`,
       `**Outcome:** ${title}. Inline comments: ${String(validationResult.inlineFindings.length)}; summary-only: ${String(validationResult.summaryOnlyFindings.length)}.`,
+      `**Categories:** ${categoryBreakdown}.`,
       isPartial
         ? `**Partial Analysis:** ${allLimitations.join(', ') || 'limitations recorded below'}.`
         : '**Analysis Status:** Completed within configured budgets.',
@@ -295,7 +323,7 @@ export function formatCheckRunOutput(input: FormatCheckRunInput): FormattedCheck
       '',
       '## Other findings',
       '',
-      formatFindingSummarySection(otherFindings),
+      formatOtherFindingsByCategory(otherFindings),
       '',
       '## Analysis limitations',
       '',

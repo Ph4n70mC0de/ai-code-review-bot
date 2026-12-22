@@ -33,13 +33,15 @@ function computeRetryAfterSeconds(
   const retryAfterRaw = readHeader(headers, 'retry-after');
   if (retryAfterRaw !== undefined) {
     const trimmed = retryAfterRaw.trim();
-    const parsed = Number(trimmed);
-    if (Number.isFinite(parsed) && parsed >= 0) {
-      return Math.max(1, Math.ceil(parsed));
-    }
-    const targetMs = Date.parse(trimmed);
-    if (Number.isFinite(targetMs)) {
-      return Math.max(1, Math.ceil((targetMs - nowMs) / 1000));
+    if (trimmed.length > 0) {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        return Math.max(1, Math.ceil(parsed));
+      }
+      const targetMs = Date.parse(trimmed);
+      if (Number.isFinite(targetMs)) {
+        return Math.max(1, Math.ceil((targetMs - nowMs) / 1000));
+      }
     }
   }
 
@@ -144,6 +146,16 @@ export function mapGitHubError(error: unknown, nowMs: number = Date.now()): AppE
       code: 'GITHUB_TRANSIENT_ERROR',
       message: 'Transient GitHub API or network failure.',
       statusCode: status,
+      cause: error,
+    });
+  }
+
+  if (status !== undefined && status >= 400 && status < 500 && status !== 408) {
+    return new AppError({
+      code: 'PUBLICATION_FAILED',
+      message: `GitHub rejected request with HTTP ${String(status)}.`,
+      statusCode: status,
+      retryClass: 'permanent',
       cause: error,
     });
   }

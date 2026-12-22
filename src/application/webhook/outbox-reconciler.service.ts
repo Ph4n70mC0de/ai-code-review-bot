@@ -48,14 +48,38 @@ export class OutboxReconcilerService {
 
   async reconcile(now: Date = new Date()): Promise<ReconcileSummary> {
     const cutoffIso = new Date(now.getTime() - this.staleAfterMs).toISOString();
+    let malformedDeadLettered = 0;
     const pendingItems = await this.outboxRepository.listPendingOutboxItems(
       cutoffIso,
       this.batchLimit,
+      {
+        onMalformedDeadLettered: () => {
+          malformedDeadLettered += 1;
+          this.metrics?.increment('OutboxDeadLettered', 1, { reason: 'malformed_outbox_payload' });
+        },
+      },
     );
+
+    if (pendingItems.length > 0) {
+      let oldestAgeSeconds = 0;
+      for (const item of pendingItems) {
+        const createdMs = Date.parse(item.createdAt);
+        if (Number.isFinite(createdMs)) {
+          oldestAgeSeconds = Math.max(
+            oldestAgeSeconds,
+            Math.max(0, Math.floor((now.getTime() - createdMs) / 1000)),
+          );
+        }
+      }
+      this.metrics?.emit([
+        { name: 'OutboxPendingCount', value: pendingItems.length, unit: 'Count' },
+        { name: 'OutboxOldestAgeSeconds', value: oldestAgeSeconds, unit: 'Seconds' },
+      ]);
+    }
 
     let dispatched = 0;
     let failed = 0;
-    let deadLettered = 0;
+    let deadLettered = malformedDeadLettered;
 
     for (const item of pendingItems) {
       try {

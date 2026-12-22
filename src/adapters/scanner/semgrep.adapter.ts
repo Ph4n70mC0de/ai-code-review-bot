@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -316,11 +316,14 @@ export class SemgrepAdapter implements StaticAnalyzer {
         };
       }
 
+      const canonicalTempDir = await realpath(tempDir);
       const findings: CandidateFinding[] = [];
       for (const item of parsedJson.data.results) {
-        const relPath = path
-          .relative(tempDir, path.resolve(tempDir, item.path))
-          .replace(/\\/g, '/');
+        const resolvedItemPath = path.resolve(tempDir, item.path);
+        const relFromTemp = path.relative(tempDir, resolvedItemPath);
+        const relFromCanonical = path.relative(canonicalTempDir, resolvedItemPath);
+        const relRaw = relFromTemp.startsWith('..') ? relFromCanonical : relFromTemp;
+        const relPath = relRaw.replace(/\\/g, '/');
         const preparedFile = fileMap.get(relPath);
         if (!preparedFile) {
           continue;
@@ -328,7 +331,14 @@ export class SemgrepAdapter implements StaticAnalyzer {
 
         const lineStart = item.start.line;
         const lineEnd = Math.max(lineStart, item.end.line);
-        if (!preparedFile.parsedDiff.changedRightLines.has(lineStart)) {
+        let touchesChangedLine = false;
+        for (let line = lineStart; line <= lineEnd; line += 1) {
+          if (preparedFile.parsedDiff.changedRightLines.has(line)) {
+            touchesChangedLine = true;
+            break;
+          }
+        }
+        if (!touchesChangedLine) {
           continue;
         }
 

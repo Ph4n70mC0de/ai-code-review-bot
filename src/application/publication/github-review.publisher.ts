@@ -253,13 +253,21 @@ export class GitHubReviewPublisher {
         inlineFallbackToSummary: false,
       };
     } catch (error) {
-      if (isAppError(error) && error.code === 'PUBLICATION_FAILED' && error.statusCode === 422) {
+      if (
+        isAppError(error) &&
+        ((error.code === 'PUBLICATION_FAILED' && error.statusCode === 422) ||
+          error.retryClass === 'permanent')
+      ) {
+        const is422 = error.code === 'PUBLICATION_FAILED' && error.statusCode === 422;
+        const fallbackReason = is422
+          ? 'inline_comments_rejected_422_fallback_to_summary'
+          : `inline_comments_unavailable_${error.code.toLowerCase()}_fallback_to_summary`;
         const fallbackCheckOutput = formatCheckRunOutput({
           reviewProfileVersion: input.reviewProfileVersion,
           context: input.context,
           aiResult: input.aiResult,
           validationResult: toSummaryOnlyValidationResult(input.validationResult),
-          extraLimitations: ['inline_comments_rejected_422_fallback_to_summary'],
+          extraLimitations: [fallbackReason],
         });
 
         const fallbackConclusion =
@@ -267,33 +275,43 @@ export class GitHubReviewPublisher {
             ? 'neutral'
             : input.validationResult.checkRunConclusion;
 
-        await this.githubClient.createOrUpdateCheckRun({
-          installationId: input.ref.installationId,
-          owner: input.ref.owner,
-          repo: input.ref.repo,
-          headSha: input.headSha,
-          name: this.checkRunName,
-          checkRunId: checkRun.checkRunId,
-          status: 'completed',
-          conclusion: fallbackConclusion,
-          title: fallbackCheckOutput.title,
-          summary: fallbackCheckOutput.summary,
-          text: fallbackCheckOutput.text,
-        });
+        try {
+          await this.githubClient.createOrUpdateCheckRun({
+            installationId: input.ref.installationId,
+            owner: input.ref.owner,
+            repo: input.ref.repo,
+            headSha: input.headSha,
+            name: this.checkRunName,
+            checkRunId: checkRun.checkRunId,
+            status: 'completed',
+            conclusion: fallbackConclusion,
+            title: fallbackCheckOutput.title,
+            summary: fallbackCheckOutput.summary,
+            text: fallbackCheckOutput.text,
+          });
+        } catch (fallbackErr) {
+          this.logger?.warn('Failed to update Check Run after inline comment error', {
+            review_id: input.reviewId,
+            check_run_id: checkRun.checkRunId,
+            error: fallbackErr,
+          });
+        }
 
-        this.logger?.warn('Inline PR review comments rejected (422); updated Check Run summary', {
-          review_id: input.reviewId,
-          correlation_id: input.correlationId,
-          check_run_id: checkRun.checkRunId,
-          inline_fallback_to_summary: true,
-        });
+        if (is422) {
+          this.logger?.warn('Inline PR review comments rejected (422); updated Check Run summary', {
+            review_id: input.reviewId,
+            correlation_id: input.correlationId,
+            check_run_id: checkRun.checkRunId,
+            inline_fallback_to_summary: true,
+          });
 
-        return {
-          outcome: 'PARTIAL',
-          checkRunId: checkRun.checkRunId,
-          inlineCommentsPublished: 0,
-          inlineFallbackToSummary: true,
-        };
+          return {
+            outcome: 'PARTIAL',
+            checkRunId: checkRun.checkRunId,
+            inlineCommentsPublished: 0,
+            inlineFallbackToSummary: true,
+          };
+        }
       }
 
       throw error;

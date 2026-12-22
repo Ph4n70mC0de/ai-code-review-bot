@@ -3,6 +3,7 @@ import * as cdk from 'aws-cdk-lib';
 import * as apigwv2 from 'aws-cdk-lib/aws-apigatewayv2';
 import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
+import * as cloudwatchActions from 'aws-cdk-lib/aws-cloudwatch-actions';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
@@ -13,6 +14,7 @@ import { DynamoEventSource, SqsDlq, SqsEventSource } from 'aws-cdk-lib/aws-lambd
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
+import * as sns from 'aws-cdk-lib/aws-sns';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import { type Construct } from 'constructs';
 import { type EnvironmentConfig, validateEnvironmentConfig } from '../config/environment.js';
@@ -61,6 +63,7 @@ export class AiCodeReviewBotStack extends cdk.Stack {
   public readonly reviewDlq: sqs.Queue;
   public readonly outboxStreamDlq: sqs.Queue;
   public readonly artifactsBucket: s3.Bucket | undefined;
+  public readonly alertsTopic: sns.Topic;
   public readonly operationalDashboard: cloudwatch.Dashboard;
 
   constructor(scope: Construct, id: string, props: AiCodeReviewBotStackProps) {
@@ -219,12 +222,7 @@ export class AiCodeReviewBotStack extends cdk.Stack {
     );
     webhookRole.addToPolicy(
       new iam.PolicyStatement({
-        actions: [
-          'dynamodb:GetItem',
-          'dynamodb:PutItem',
-          'dynamodb:UpdateItem',
-          'dynamodb:ConditionCheckItem',
-        ],
+        actions: ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:UpdateItem'],
         resources: [this.reviewJobsTable.tableArn],
       }),
     );
@@ -270,7 +268,7 @@ export class AiCodeReviewBotStack extends cdk.Stack {
     this.reviewJobsTable.grantStreamRead(outboxDispatcherRole);
     outboxDispatcherRole.addToPolicy(
       new iam.PolicyStatement({
-        actions: ['dynamodb:GetItem', 'dynamodb:UpdateItem'],
+        actions: ['dynamodb:UpdateItem'],
         resources: [this.reviewJobsTable.tableArn],
       }),
     );
@@ -379,7 +377,7 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       targets: [new targets.LambdaFunction(outboxReconcilerFunction)],
     });
 
-    // 4. Review Worker Lambda + isolated IAM role (SQS consume, DynamoDB Query/Get/Put/Update, App private key & OpenAI key ONLY, optional S3)
+    // 4. Review Worker Lambda + isolated IAM role (SQS consume, DynamoDB Get/BatchGet/Put/Update, App private key & OpenAI key ONLY, optional S3)
     const reviewWorkerRole = createLambdaRole(
       this,
       'ReviewWorkerLambdaRole',
@@ -575,84 +573,94 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       integration: webhookIntegration,
     });
 
+    // SNS Alerting Topic for all operational, security, and cost alarms (Section 18.3)
+    this.alertsTopic = new sns.Topic(this, 'AlertsTopic', {
+      displayName: `AI Code Review Bot (${config.envName}) Alerts`,
+      masterKey: encryptionKey,
+    });
+    const snsAlarmAction = new cloudwatchActions.SnsAction(this.alertsTopic);
+
+    const alarms: cloudwatch.Alarm[] = [];
+
     // Core CloudWatch Alarms (Section 18.3)
-    new cloudwatch.Alarm(this, 'WebhookErrorsAlarm', {
-      metric: webhookFunction.metricErrors({ period: cdk.Duration.minutes(5) }),
-      threshold: 5,
-      evaluationPeriods: 1,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      alarmDescription: 'Webhook ingress Lambda errors exceeded threshold',
-    });
-
-    new cloudwatch.Alarm(this, 'WebhookThrottlesAlarm', {
-      metric: webhookFunction.metricThrottles({ period: cdk.Duration.minutes(5) }),
-      threshold: 1,
-      evaluationPeriods: 1,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      alarmDescription: 'Webhook ingress Lambda throttled',
-    });
-
-    new cloudwatch.Alarm(this, 'ReviewQueueAgeAlarm', {
-      metric: this.reviewQueue.metricApproximateAgeOfOldestMessage({
-        period: cdk.Duration.minutes(1),
+    alarms.push(
+      new cloudwatch.Alarm(this, 'WebhookErrorsAlarm', {
+        metric: webhookFunction.metricErrors({ period: cdk.Duration.minutes(5) }),
+        threshold: 5,
+        evaluationPeriods: 1,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription: 'Webhook ingress Lambda errors exceeded threshold',
       }),
-      threshold: config.queueAgeAlarmSeconds,
-      evaluationPeriods: 2,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      alarmDescription: 'Review queue oldest message age exceeded SLA threshold',
-    });
-
-    new cloudwatch.Alarm(this, 'ReviewDlqNotEmptyAlarm', {
-      metric: this.reviewDlq.metricApproximateNumberOfMessagesVisible({
-        period: cdk.Duration.minutes(1),
+      new cloudwatch.Alarm(this, 'WebhookThrottlesAlarm', {
+        metric: webhookFunction.metricThrottles({ period: cdk.Duration.minutes(5) }),
+        threshold: 1,
+        evaluationPeriods: 1,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription: 'Webhook ingress Lambda throttled',
       }),
-      threshold: 1,
-      evaluationPeriods: 1,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      alarmDescription: 'Review dead-letter queue contains failed jobs',
-    });
-
-    new cloudwatch.Alarm(this, 'OutboxStreamDlqNotEmptyAlarm', {
-      metric: this.outboxStreamDlq.metricApproximateNumberOfMessagesVisible({
-        period: cdk.Duration.minutes(1),
+      new cloudwatch.Alarm(this, 'ReviewQueueAgeAlarm', {
+        metric: this.reviewQueue.metricApproximateAgeOfOldestMessage({
+          period: cdk.Duration.minutes(1),
+        }),
+        threshold: config.queueAgeAlarmSeconds,
+        evaluationPeriods: 2,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription: 'Review queue oldest message age exceeded SLA threshold',
       }),
-      threshold: 1,
-      evaluationPeriods: 1,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      alarmDescription: 'Outbox stream dead-letter queue contains failed records',
-    });
-
-    new cloudwatch.Alarm(this, 'WorkerErrorsAlarm', {
-      metric: reviewWorkerFunction.metricErrors({ period: cdk.Duration.minutes(5) }),
-      threshold: 5,
-      evaluationPeriods: 1,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      alarmDescription: 'Review worker Lambda errors exceeded threshold',
-    });
-
-    new cloudwatch.Alarm(this, 'WorkerThrottlesAlarm', {
-      metric: reviewWorkerFunction.metricThrottles({ period: cdk.Duration.minutes(5) }),
-      threshold: 1,
-      evaluationPeriods: 1,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      alarmDescription: 'Review worker Lambda throttled',
-    });
-
-    new cloudwatch.Alarm(this, 'OutboxDispatcherErrorsAlarm', {
-      metric: outboxDispatcherFunction.metricErrors({ period: cdk.Duration.minutes(5) }),
-      threshold: 3,
-      evaluationPeriods: 1,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      alarmDescription: 'Outbox dispatcher Lambda errors exceeded threshold',
-    });
-
-    new cloudwatch.Alarm(this, 'OutboxReconcilerErrorsAlarm', {
-      metric: outboxReconcilerFunction.metricErrors({ period: cdk.Duration.minutes(5) }),
-      threshold: 3,
-      evaluationPeriods: 1,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      alarmDescription: 'Outbox reconciler Lambda errors exceeded threshold',
-    });
+      new cloudwatch.Alarm(this, 'ReviewDlqNotEmptyAlarm', {
+        metric: this.reviewDlq.metricApproximateNumberOfMessagesVisible({
+          period: cdk.Duration.minutes(1),
+        }),
+        threshold: 1,
+        evaluationPeriods: 1,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription: 'Review dead-letter queue contains failed jobs',
+      }),
+      new cloudwatch.Alarm(this, 'OutboxStreamDlqNotEmptyAlarm', {
+        metric: this.outboxStreamDlq.metricApproximateNumberOfMessagesVisible({
+          period: cdk.Duration.minutes(1),
+        }),
+        threshold: 1,
+        evaluationPeriods: 1,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription: 'Outbox stream dead-letter queue contains failed records',
+      }),
+      new cloudwatch.Alarm(this, 'WorkerErrorsAlarm', {
+        metric: reviewWorkerFunction.metricErrors({ period: cdk.Duration.minutes(5) }),
+        threshold: 5,
+        evaluationPeriods: 1,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription: 'Review worker Lambda errors exceeded threshold',
+      }),
+      new cloudwatch.Alarm(this, 'WorkerThrottlesAlarm', {
+        metric: reviewWorkerFunction.metricThrottles({ period: cdk.Duration.minutes(5) }),
+        threshold: 1,
+        evaluationPeriods: 1,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription: 'Review worker Lambda throttled',
+      }),
+      new cloudwatch.Alarm(this, 'OutboxDispatcherErrorsAlarm', {
+        metric: outboxDispatcherFunction.metricErrors({ period: cdk.Duration.minutes(5) }),
+        threshold: 3,
+        evaluationPeriods: 1,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription: 'Outbox dispatcher Lambda errors exceeded threshold',
+      }),
+      new cloudwatch.Alarm(this, 'OutboxReconcilerErrorsAlarm', {
+        metric: outboxReconcilerFunction.metricErrors({ period: cdk.Duration.minutes(5) }),
+        threshold: 3,
+        evaluationPeriods: 1,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription: 'Outbox reconciler Lambda errors exceeded threshold',
+      }),
+      new cloudwatch.Alarm(this, 'UninstallCleanupErrorsAlarm', {
+        metric: uninstallCleanupFunction.metricErrors({ period: cdk.Duration.minutes(5) }),
+        threshold: 1,
+        evaluationPeriods: 1,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription: 'Uninstall cleanup Lambda errors exceeded threshold',
+      }),
+    );
 
     // Application-level EMF custom metric alarms (Section 18.3)
     const appMetric = (metricName: string, statistic = 'Sum', periodMinutes = 5) =>
@@ -664,88 +672,95 @@ export class AiCodeReviewBotStack extends cdk.Stack {
         period: cdk.Duration.minutes(periodMinutes),
       });
 
-    new cloudwatch.Alarm(this, 'WebhookSignatureFailureAlarm', {
-      metric: appMetric('WebhookSignatureFailure'),
-      threshold: 10,
-      evaluationPeriods: 1,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      alarmDescription: 'Spike in rejected webhook deliveries with invalid HMAC signatures',
-    });
-
-    new cloudwatch.Alarm(this, 'AiProviderErrorsAlarm', {
-      metric: appMetric('AiProviderError'),
-      threshold: 5,
-      evaluationPeriods: 1,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      alarmDescription: 'Elevated AI provider errors or invalid outputs',
-    });
-
-    new cloudwatch.Alarm(this, 'AiProviderRateLimitAlarm', {
-      metric: appMetric('AiProviderRateLimited'),
-      threshold: 5,
-      evaluationPeriods: 1,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      alarmDescription: 'AI provider rate limiting detected',
-    });
-
-    new cloudwatch.Alarm(this, 'GitHubRateLimitAlarm', {
-      metric: appMetric('GitHubRateLimited'),
-      threshold: 5,
-      evaluationPeriods: 1,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      alarmDescription: 'GitHub API primary or secondary rate limiting detected',
-    });
-
-    new cloudwatch.Alarm(this, 'HighFindingsPerReviewAlarm', {
-      metric: appMetric('FindingsPublished', 'Average', 15),
-      threshold: 15,
-      evaluationPeriods: 2,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      alarmDescription: 'Abnormally high average findings published per review',
-    });
-
-    new cloudwatch.Alarm(this, 'OutboxDeadLetteredAlarm', {
-      metric: appMetric('OutboxDeadLettered'),
-      threshold: 1,
-      evaluationPeriods: 1,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      alarmDescription: 'Outbox reconciler dead-lettered a poison item after max attempts',
-    });
-
-    new cloudwatch.Alarm(this, 'DailySpendWarningAlarm', {
-      metric: appMetric('AiEstimatedCostUsd', 'Sum', 1440),
-      threshold: 25,
-      evaluationPeriods: 1,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      alarmDescription: 'Daily AI estimated spend exceeded $25 warning threshold',
-    });
-
-    new cloudwatch.Alarm(this, 'WeeklySpendAlarm', {
-      metric: appMetric('AiEstimatedCostUsd', 'Sum', 1440),
-      threshold: 22,
-      evaluationPeriods: 7,
-      datapointsToAlarm: 6,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      alarmDescription:
-        'Sustained daily AI estimated spend trending toward the $150 weekly budget ceiling',
-    });
-
-    new cloudwatch.Alarm(this, 'ReviewCompletionRateAlarm', {
-      metric: new cloudwatch.MathExpression({
-        expression: 'IF((completed + failed) > 0, (completed / (completed + failed)) * 100, 100)',
-        usingMetrics: {
-          completed: appMetric('ReviewJobCompleted', 'Sum', 15),
-          failed: appMetric('ReviewJobFailedPermanent', 'Sum', 15),
-        },
-        period: cdk.Duration.minutes(15),
+    alarms.push(
+      new cloudwatch.Alarm(this, 'WebhookSignatureFailureAlarm', {
+        metric: appMetric('WebhookSignatureFailure'),
+        threshold: 10,
+        evaluationPeriods: 1,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription: 'Spike in rejected webhook deliveries with invalid HMAC signatures',
       }),
-      comparisonOperator: cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
-      threshold: 90,
-      evaluationPeriods: 2,
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      alarmDescription:
-        'Review completion rate fell below 90% over two consecutive 15-minute periods',
-    });
+      new cloudwatch.Alarm(this, 'AiProviderErrorsAlarm', {
+        metric: appMetric('AiProviderError'),
+        threshold: 5,
+        evaluationPeriods: 1,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription: 'Elevated AI provider errors or invalid outputs',
+      }),
+      new cloudwatch.Alarm(this, 'AiProviderRateLimitAlarm', {
+        metric: appMetric('AiProviderRateLimited'),
+        threshold: 5,
+        evaluationPeriods: 1,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription: 'AI provider rate limiting detected',
+      }),
+      new cloudwatch.Alarm(this, 'GitHubRateLimitAlarm', {
+        metric: appMetric('GitHubRateLimited'),
+        threshold: 5,
+        evaluationPeriods: 1,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription: 'GitHub API primary or secondary rate limiting detected',
+      }),
+      new cloudwatch.Alarm(this, 'HighFindingsPerReviewAlarm', {
+        metric: appMetric('FindingsPublished', 'Average', 15),
+        threshold: 15,
+        evaluationPeriods: 2,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription: 'Abnormally high average findings published per review',
+      }),
+      new cloudwatch.Alarm(this, 'OutboxDeadLetteredAlarm', {
+        metric: appMetric('OutboxDeadLettered'),
+        threshold: 1,
+        evaluationPeriods: 1,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription: 'Outbox reconciler dead-lettered a poison item after max attempts',
+      }),
+      new cloudwatch.Alarm(this, 'PerReviewCostAlarm', {
+        metric: appMetric('AiEstimatedCostUsd', 'Maximum', 15),
+        threshold: 0.05,
+        evaluationPeriods: 1,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription: 'Single PR AI review estimated cost exceeded $0.05 threshold',
+      }),
+      new cloudwatch.Alarm(this, 'DailySpendWarningAlarm', {
+        metric: appMetric('AiEstimatedCostUsd', 'Sum', 1440),
+        threshold: 25,
+        evaluationPeriods: 1,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription: 'Daily AI estimated spend exceeded $25 warning threshold',
+      }),
+      new cloudwatch.Alarm(this, 'WeeklySpendAlarm', {
+        metric: appMetric('AiEstimatedCostUsd', 'Sum', 1440),
+        threshold: 21,
+        evaluationPeriods: 7,
+        datapointsToAlarm: 5,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription:
+          'Sustained daily AI estimated spend trending toward the $150 weekly budget ceiling',
+      }),
+      new cloudwatch.Alarm(this, 'ReviewCompletionRateAlarm', {
+        metric: new cloudwatch.MathExpression({
+          expression:
+            'IF((FILL(completed, 0) + FILL(partial, 0) + FILL(failed, 0)) > 0, ((FILL(completed, 0) + FILL(partial, 0)) / (FILL(completed, 0) + FILL(partial, 0) + FILL(failed, 0))) * 100, 100)',
+          usingMetrics: {
+            completed: appMetric('ReviewJobCompleted', 'Sum', 15),
+            partial: appMetric('ReviewJobPartial', 'Sum', 15),
+            failed: appMetric('ReviewJobFailedPermanent', 'Sum', 15),
+          },
+          period: cdk.Duration.minutes(15),
+        }),
+        comparisonOperator: cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
+        threshold: 90,
+        evaluationPeriods: 2,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription:
+          'Review completion rate fell below 90% over two consecutive 15-minute periods',
+      }),
+    );
+
+    for (const alarm of alarms) {
+      alarm.addAlarmAction(snsAlarmAction);
+    }
 
     // CloudWatch Operational Dashboard (Section 18.2)
     this.operationalDashboard = new cloudwatch.Dashboard(this, 'OperationalDashboard', {
@@ -888,6 +903,10 @@ export class AiCodeReviewBotStack extends cdk.Stack {
             label: 'Outbox Dispatcher Invocations',
             period: cdk.Duration.minutes(5),
           }),
+          outboxReconcilerFunction.metricInvocations({
+            label: 'Outbox Reconciler Invocations',
+            period: cdk.Duration.minutes(5),
+          }),
           reviewWorkerFunction.metricInvocations({
             label: 'Review Worker Invocations',
             period: cdk.Duration.minutes(5),
@@ -921,13 +940,22 @@ export class AiCodeReviewBotStack extends cdk.Stack {
           appMetric('ReviewJobCancelled', 'Sum', 15),
           appMetric('ReviewJobSuperseded', 'Sum', 15),
           appMetric('AiProviderError', 'Sum', 5),
+          appMetric('AiProviderRateLimited', 'Sum', 5),
           appMetric('GitHubRateLimited', 'Sum', 5),
+          appMetric('OutboxDeadLettered', 'Sum', 5),
         ],
         right: [
           appMetric('AiTokensTotal', 'Sum', 15),
           appMetric('FindingsPublished', 'Sum', 15),
+          appMetric('FindingsInline', 'Sum', 15),
           appMetric('FindingsSuppressed', 'Sum', 15),
         ],
+      }),
+      new cloudwatch.GraphWidget({
+        title: 'AI & End-to-End Review Latency (EMF)',
+        width: 12,
+        left: [appMetric('AiLatencyMs', 'p95', 15), appMetric('ReviewDurationMs', 'p95', 15)],
+        right: [appMetric('OutboxOldestAgeSeconds', 'Maximum', 5)],
       }),
     );
 
@@ -947,6 +975,10 @@ export class AiCodeReviewBotStack extends cdk.Stack {
     });
     new cdk.CfnOutput(this, 'OutboxStreamDlqUrl', {
       value: this.outboxStreamDlq.queueUrl,
+    });
+    new cdk.CfnOutput(this, 'AlertsTopicArn', {
+      value: this.alertsTopic.topicArn,
+      description: 'SNS topic ARN receiving all CloudWatch operational, security, and cost alarms',
     });
     new cdk.CfnOutput(this, 'OperationalDashboardName', {
       value: this.operationalDashboard.dashboardName,

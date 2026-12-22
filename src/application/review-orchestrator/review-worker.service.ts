@@ -5,7 +5,6 @@ import { classifyWorkerFailure } from '../../domain/policies/retry-policy.js';
 import { ACTIVE_PROCESSING_STATES, isTerminalJobState } from '../../domain/review/state-machine.js';
 import type { ReviewJobState } from '../../domain/review/types.js';
 import { ReviewQueueMessageSchema } from '../../schemas/webhook.schema.js';
-import { ERROR_RETRY_CLASS, type ErrorCode } from '../../shared/errors.js';
 import type { Logger } from '../../shared/logger.js';
 import type { MetricsEmitter } from '../../shared/metrics.js';
 import type { BatchResponse } from '../webhook/outbox-dispatcher.service.js';
@@ -15,6 +14,11 @@ export interface SqsRecord {
   readonly messageId?: string | undefined;
   readonly body?: string | undefined;
   readonly receiptHandle?: string | undefined;
+  readonly attributes?:
+    | {
+        readonly ApproximateReceiveCount?: string | undefined;
+      }
+    | undefined;
 }
 
 export interface SqsBatchEvent {
@@ -35,9 +39,12 @@ export interface ReviewWorkerServiceDeps {
   readonly publicationVersion?: string | undefined;
   readonly maxAttempts?: number | undefined;
   readonly staleLeaseMs?: number | undefined;
+  readonly batchTimeBudgetMs?: number | undefined;
   readonly visibilityAdapter?: QueueVisibilityAdapter | undefined;
   readonly fairnessLimiter?: FairnessLimiterPort | undefined;
   readonly uniquePrTracker?: UniquePrTracker | undefined;
+  readonly isRepositoryConfigEnabled?:
+    ((installationId: number, repositoryId: number) => Promise<boolean>) | undefined;
   readonly metrics?: MetricsEmitter | undefined;
   readonly now?: (() => Date) | undefined;
 }
@@ -45,6 +52,7 @@ export interface ReviewWorkerServiceDeps {
 const DEFAULT_PUBLICATION_VERSION = 'v1';
 const DEFAULT_MAX_ATTEMPTS = 5;
 const DEFAULT_STALE_LEASE_MS = 180_000;
+const BATCH_SAFETY_RESERVE_MS = 25_000;
 
 /**
  * Processes SQS review-job messages using optimistic DynamoDB state transitions,
@@ -58,9 +66,12 @@ export class ReviewWorkerService {
   private readonly publicationVersion: string;
   private readonly maxAttempts: number;
   private readonly staleLeaseMs: number;
+  private readonly batchTimeBudgetMs: number | undefined;
   private readonly visibilityAdapter: QueueVisibilityAdapter | undefined;
   private readonly fairnessLimiter: FairnessLimiterPort | undefined;
   private readonly uniquePrTracker: UniquePrTracker | undefined;
+  private readonly isRepositoryConfigEnabled:
+    ((installationId: number, repositoryId: number) => Promise<boolean>) | undefined;
   private readonly metrics: MetricsEmitter | undefined;
   private readonly now: () => Date;
 
@@ -71,9 +82,11 @@ export class ReviewWorkerService {
     this.publicationVersion = deps.publicationVersion ?? DEFAULT_PUBLICATION_VERSION;
     this.maxAttempts = deps.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
     this.staleLeaseMs = deps.staleLeaseMs ?? DEFAULT_STALE_LEASE_MS;
+    this.batchTimeBudgetMs = deps.batchTimeBudgetMs;
     this.visibilityAdapter = deps.visibilityAdapter;
     this.fairnessLimiter = deps.fairnessLimiter;
     this.uniquePrTracker = deps.uniquePrTracker;
+    this.isRepositoryConfigEnabled = deps.isRepositoryConfigEnabled;
     this.metrics = deps.metrics;
     this.now = deps.now ?? (() => new Date());
   }
@@ -81,9 +94,34 @@ export class ReviewWorkerService {
   async processBatch(event: SqsBatchEvent): Promise<BatchResponse> {
     const records = event.Records ?? [];
     const batchItemFailures: Array<{ itemIdentifier: string }> = [];
+    const batchStartMs = Date.now();
 
-    for (const record of records) {
+    for (let i = 0; i < records.length; i += 1) {
+      const record = records[i];
+      if (!record) {
+        continue;
+      }
       const messageId = record.messageId ?? '';
+
+      if (
+        this.batchTimeBudgetMs !== undefined &&
+        i > 0 &&
+        this.batchTimeBudgetMs - (Date.now() - batchStartMs) < BATCH_SAFETY_RESERVE_MS
+      ) {
+        this.logger.warn('Remaining batch time budget low; deferring remaining SQS records', {
+          deferred_count: records.length - i,
+          elapsed_ms: Date.now() - batchStartMs,
+          budget_ms: this.batchTimeBudgetMs,
+        });
+        for (let j = i; j < records.length; j += 1) {
+          const deferredId = records[j]?.messageId ?? '';
+          if (deferredId.length > 0) {
+            batchItemFailures.push({ itemIdentifier: deferredId });
+          }
+        }
+        break;
+      }
+
       try {
         const shouldRetry = await this.processSingleRecord(record);
         if (shouldRetry && messageId.length > 0) {
@@ -135,6 +173,13 @@ export class ReviewWorkerService {
       const repoEnabled = await this.repository.isRepositoryEnabled(installationId, repositoryId);
       if (!repoEnabled) {
         return 'repository_disabled';
+      }
+    }
+
+    if (this.isRepositoryConfigEnabled) {
+      const configEnabled = await this.isRepositoryConfigEnabled(installationId, repositoryId);
+      if (!configEnabled) {
+        return 'repository_disabled_by_config';
       }
     }
 
@@ -197,23 +242,6 @@ export class ReviewWorkerService {
     }
 
     if (isTerminalJobState(job.status)) {
-      // If a retryable failure hit maxAttempts before SQS redrive, keep signaling failure (0s delay)
-      // so SQS finishes moving the message into the DLQ instead of silently deleting it.
-      if (job.status === 'FAILED_PERMANENT' && job.attemptCount >= this.maxAttempts) {
-        const lastCode = job.lastErrorCode;
-        const retryClass =
-          lastCode !== undefined && lastCode in ERROR_RETRY_CLASS
-            ? ERROR_RETRY_CLASS[lastCode as ErrorCode]
-            : undefined;
-        if (
-          lastCode === 'TRANSIENT_INFRA_ERROR' ||
-          retryClass === 'retryable' ||
-          retryClass === 'delayed_retry'
-        ) {
-          await this.applyVisibilityDelay(record.receiptHandle, 0, log);
-          return true;
-        }
-      }
       log.info('Review job is already terminal; skipping', { job_status: job.status });
       return false;
     }
@@ -243,13 +271,21 @@ export class ReviewWorkerService {
     );
     if (existingPublication) {
       if (!isTerminalJobState(job.status)) {
-        await this.repository.transition({
-          reviewId: message.reviewId,
-          installationId: message.installationId,
-          from: job.status,
-          to: existingPublication.outcome,
-          updatedAt: this.now().toISOString(),
-        });
+        try {
+          await this.repository.transition({
+            reviewId: message.reviewId,
+            installationId: message.installationId,
+            from: job.status,
+            to: existingPublication.outcome,
+            updatedAt: this.now().toISOString(),
+          });
+        } catch (transitionErr) {
+          log.warn('Failed to reconcile existing publication state; acknowledging message', {
+            job_status: job.status,
+            outcome: existingPublication.outcome,
+            error: transitionErr,
+          });
+        }
       }
       log.info('Publication already recorded; skipping duplicate publish', {
         outcome: existingPublication.outcome,
@@ -284,11 +320,21 @@ export class ReviewWorkerService {
         this.now().getTime(),
       );
       if (!fairness.allowed) {
-        log.warn('Installation fairness limit reached; deferring review job', {
-          retry_after_seconds: fairness.retryAfterSeconds,
-        });
-        await this.applyVisibilityDelay(record.receiptHandle, fairness.retryAfterSeconds, log);
-        return true;
+        const rawReceiveCount = Number(record.attributes?.ApproximateReceiveCount);
+        const receiveCount =
+          Number.isFinite(rawReceiveCount) && rawReceiveCount > 0 ? rawReceiveCount : 1;
+        if (receiveCount < this.maxAttempts) {
+          log.warn('Installation fairness limit reached; deferring review job', {
+            retry_after_seconds: fairness.retryAfterSeconds,
+            receive_count: receiveCount,
+          });
+          await this.applyVisibilityDelay(record.receiptHandle, fairness.retryAfterSeconds, log);
+          return true;
+        }
+        log.warn(
+          'Installation fairness limit reached on final SQS receive; proceeding to avoid DLQ poison-routing',
+          { receive_count: receiveCount, max_attempts: this.maxAttempts },
+        );
       }
     }
 
@@ -404,17 +450,23 @@ export class ReviewWorkerService {
       fetchContextMs = Date.now() - fetchStart;
 
       if (contextResult.status === 'skipped') {
-        if (contextResult.reason === 'repository_disabled_by_config') {
+        if (
+          contextResult.reason === 'repository_disabled_by_config' ||
+          contextResult.reason === 'pull_request_closed'
+        ) {
           await this.repository.transition({
             reviewId: message.reviewId,
             installationId: message.installationId,
             from: currentState,
             to: 'CANCELLED',
             updatedAt: this.now().toISOString(),
-            lastErrorCode: 'INSTALLATION_INACTIVE',
+            lastErrorCode:
+              contextResult.reason === 'pull_request_closed'
+                ? 'PR_CONTEXT_UNAVAILABLE'
+                : 'INSTALLATION_INACTIVE',
           });
           this.metrics?.increment('ReviewJobCancelled', 1, { reason: contextResult.reason });
-          log.info('Cancelled review job because repository opted out via config', {
+          log.info('Cancelled review job during context collection', {
             reason: contextResult.reason,
             fetch_context_ms: fetchContextMs,
           });
@@ -565,7 +617,7 @@ export class ReviewWorkerService {
       });
       publishMs = Date.now() - publishStart;
 
-      await this.repository.recordPublicationIfAbsent({
+      const publicationRecord = {
         reviewId: message.reviewId,
         publicationVersion: effectivePubVersion,
         headSha: message.headSha,
@@ -579,7 +631,35 @@ export class ReviewWorkerService {
         ...(publishResult.githubReviewId !== undefined
           ? { githubReviewId: publishResult.githubReviewId }
           : {}),
-      });
+      };
+
+      let publicationRecorded = false;
+      for (let pubAttempt = 0; pubAttempt < 2; pubAttempt += 1) {
+        try {
+          await this.repository.recordPublicationIfAbsent(publicationRecord);
+          publicationRecorded = true;
+          break;
+        } catch (pubErr) {
+          if (pubAttempt === 0) {
+            await new Promise<void>((resolve) => {
+              setTimeout(resolve, 200);
+            });
+            continue;
+          }
+          if (publishResult.githubReviewId !== undefined) {
+            log.error(
+              'Failed to persist publication record after inline PR review was posted; finalizing state to prevent duplicate comments',
+              {
+                github_review_id: publishResult.githubReviewId,
+                check_run_id: publicationRecord.checkRunId,
+                error: pubErr,
+              },
+            );
+          } else {
+            throw pubErr;
+          }
+        }
+      }
 
       await this.repository.transition({
         reviewId: message.reviewId,
@@ -602,7 +682,30 @@ export class ReviewWorkerService {
         { name: 'ReviewDurationMs', value: totalMs, unit: 'Milliseconds' },
       ];
 
-      if (this.uniquePrTracker) {
+      if (validationResult.publishedFindingsCount !== undefined) {
+        completionMetrics.push({
+          name: 'FindingsPublished',
+          value: validationResult.publishedFindingsCount,
+          unit: 'Count',
+        });
+      }
+      if (validationResult.inlineFindingsCount !== undefined) {
+        completionMetrics.push({
+          name: 'FindingsInline',
+          value: validationResult.inlineFindingsCount,
+          unit: 'Count',
+        });
+      }
+      if (validationResult.suppressedFindingsCount !== undefined) {
+        completionMetrics.push({
+          name: 'FindingsSuppressed',
+          value: validationResult.suppressedFindingsCount,
+          unit: 'Count',
+        });
+      }
+
+      // Per Section 19.4: count UniquePrReviewed only for completed (non-partial) reviews.
+      if (this.uniquePrTracker && publishResult.outcome !== 'PARTIAL') {
         try {
           const isNewUnique = await this.uniquePrTracker.recordUniquePrReviewedIfAbsent({
             installationId: message.installationId,
@@ -619,6 +722,10 @@ export class ReviewWorkerService {
       }
 
       this.metrics?.emit(completionMetrics, { outcome: publishResult.outcome });
+
+      if (!publicationRecorded) {
+        log.warn('Completed review transition without persisted publication ledger entry');
+      }
 
       log.info('Review job finished', {
         final_state: publishResult.outcome,

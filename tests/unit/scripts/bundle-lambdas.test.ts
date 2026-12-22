@@ -10,8 +10,21 @@ describe('bundleAllLambdas', () => {
     expect(outputs).toHaveLength(LAMBDA_ENTRIES.length);
 
     for (const outPath of outputs) {
-      const mod = (await import(pathToFileURL(outPath).href)) as { handler?: unknown };
+      const mod = (await import(pathToFileURL(outPath).href)) as {
+        handler?: (event: unknown) => Promise<{ statusCode?: number; body?: string }>;
+      };
       expect(typeof mod.handler).toBe('function');
+
+      if (outPath.endsWith(path.join('webhook', 'index.mjs')) && mod.handler) {
+        const res = await mod.handler({
+          rawPath: '/health',
+          requestContext: { http: { method: 'GET', path: '/health' } },
+          headers: {},
+          isBase64Encoded: false,
+        });
+        expect(res.statusCode).toBe(200);
+        expect(res.body).toContain('"status":"ok"');
+      }
     }
 
     expect(

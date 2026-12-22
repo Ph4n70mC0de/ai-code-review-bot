@@ -25,6 +25,7 @@
     "smoke:endpoint": "tsx scripts/smoke-check-endpoint.ts",
     "ops:replay-dlq": "tsx scripts/replay-dlq.ts",
     "ops:cleanup-installation": "tsx scripts/cleanup-installation.ts",
+    "ops:repo-config": "tsx scripts/manage-repo-config.ts",
     "build": "tsc -p tsconfig.build.json && npm run build:lambdas",
     "build:lambdas": "tsx scripts/bundle-lambdas.ts",
     "cdk:synth": "npm run build && cdk synth --quiet",

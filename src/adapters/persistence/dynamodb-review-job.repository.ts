@@ -356,30 +356,41 @@ export class DynamoDbReviewJobRepository implements ReviewJobRepository, Operato
 
   async resetForOperatorReplay(input: OperatorReplayResetInput): Promise<TransitionResult> {
     try {
+      const conditionParts = ['#status IN (:s0, :s1, :s2, :s3, :s4, :s5, :s6, :s7)'];
+      const expressionAttributeValues: Record<string, unknown> = {
+        ':queued': 'QUEUED',
+        ':zero': 0,
+        ':s0': 'QUEUED',
+        ':s1': 'FAILED_RETRYABLE',
+        ':s2': 'FAILED_PERMANENT',
+        ':s3': 'PARTIAL',
+        ':s4': 'FETCHING_CONTEXT',
+        ':s5': 'ANALYZING',
+        ':s6': 'VALIDATING',
+        ':s7': 'PUBLISHING',
+        ':replay': {
+          replayedBy: input.replayedBy,
+          reason: input.reason,
+          replayedAt: input.replayedAt,
+        },
+        ':now': input.replayedAt,
+      };
+      if (input.installationId !== undefined) {
+        conditionParts.push('installationId = :installationId');
+        expressionAttributeValues[':installationId'] = input.installationId;
+      }
+
       const result = (await this.docClient.send(
         new UpdateCommand({
           TableName: this.tableName,
           Key: { pk: input.reviewId, sk: 'JOB' },
           UpdateExpression:
             'SET #status = :queued, attemptCount = :zero, replayMetadata = :replay, updatedAt = :now REMOVE lastErrorCode',
-          ConditionExpression: '#status IN (:s0, :s1, :s2, :s3)',
+          ConditionExpression: conditionParts.join(' AND '),
           ExpressionAttributeNames: {
             '#status': 'status',
           },
-          ExpressionAttributeValues: {
-            ':queued': 'QUEUED',
-            ':zero': 0,
-            ':s0': 'QUEUED',
-            ':s1': 'FAILED_RETRYABLE',
-            ':s2': 'FAILED_PERMANENT',
-            ':s3': 'PARTIAL',
-            ':replay': {
-              replayedBy: input.replayedBy,
-              reason: input.reason,
-              replayedAt: input.replayedAt,
-            },
-            ':now': input.replayedAt,
-          },
+          ExpressionAttributeValues: expressionAttributeValues,
           ReturnValues: 'ALL_NEW',
         }),
       )) as { Attributes?: Record<string, unknown> | undefined };

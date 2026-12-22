@@ -137,9 +137,20 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
     installationId: number,
     repositoryId: number,
     headSha: string,
-  ): Promise<{ readonly pullNumber: number; readonly baseSha: string } | null> {
+  ): Promise<{
+    readonly pullNumber: number;
+    readonly baseSha: string;
+    readonly status?: string | undefined;
+  } | null> {
     const gsi2pk = buildInstallationItemsGsiKey(installationId);
+    const repoPrefix = `JOB#review#${String(installationId)}#${String(repositoryId)}#`;
     let lastKey: Record<string, unknown> | undefined;
+    let best: {
+      readonly pullNumber: number;
+      readonly baseSha: string;
+      readonly createdAt: string;
+      readonly status?: string | undefined;
+    } | null = null;
 
     do {
       const result = (await this.docClient.send(
@@ -147,35 +158,59 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
           TableName: this.tableName,
           IndexName: 'GSI2',
           KeyConditionExpression: 'gsi2pk = :gsi2pk AND begins_with(gsi2sk, :prefix)',
-          FilterExpression: 'repositoryId = :repoId AND headSha = :headSha',
+          FilterExpression: 'headSha = :headSha',
           ExpressionAttributeValues: {
             ':gsi2pk': gsi2pk,
-            ':prefix': 'JOB#',
-            ':repoId': repositoryId,
+            ':prefix': repoPrefix,
             ':headSha': headSha,
           },
           ...(lastKey !== undefined ? { ExclusiveStartKey: lastKey } : {}),
         }),
       )) as {
-        Items?: Array<{ pullNumber?: number; baseSha?: string }>;
+        Items?: Array<{
+          pullNumber?: number;
+          baseSha?: string;
+          createdAt?: string;
+          status?: string;
+        }>;
         LastEvaluatedKey?: Record<string, unknown>;
       };
 
-      const match = (result.Items ?? []).find(
-        (item) => typeof item.pullNumber === 'number' && typeof item.baseSha === 'string',
-      );
-      if (match && typeof match.pullNumber === 'number' && typeof match.baseSha === 'string') {
-        return { pullNumber: match.pullNumber, baseSha: match.baseSha };
+      for (const item of result.Items ?? []) {
+        if (typeof item.pullNumber !== 'number' || typeof item.baseSha !== 'string') {
+          continue;
+        }
+        const createdAt = typeof item.createdAt === 'string' ? item.createdAt : '';
+        if (
+          best === null ||
+          createdAt > best.createdAt ||
+          (createdAt === best.createdAt && item.pullNumber > best.pullNumber)
+        ) {
+          best = {
+            pullNumber: item.pullNumber,
+            baseSha: item.baseSha,
+            createdAt,
+            ...(typeof item.status === 'string' ? { status: item.status } : {}),
+          };
+        }
       }
 
       lastKey = result.LastEvaluatedKey;
     } while (lastKey !== undefined);
 
-    return null;
+    if (best === null) {
+      return null;
+    }
+    return {
+      pullNumber: best.pullNumber,
+      baseSha: best.baseSha,
+      ...(best.status !== undefined ? { status: best.status } : {}),
+    };
   }
 
   async upsertInstallation(record: InstallationRecord): Promise<void> {
     const key = buildInstallationKey(record.installationId);
+    const guardNotDeleted = record.status !== 'deleted';
     await this.docClient.send(
       new PutCommand({
         TableName: this.tableName,
@@ -189,9 +224,13 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
           status: record.status,
           updatedAt: record.updatedAt,
         },
-        ConditionExpression: 'attribute_not_exists(updatedAt) OR updatedAt <= :updatedAt',
+        ConditionExpression: guardNotDeleted
+          ? '(attribute_not_exists(updatedAt) OR updatedAt <= :updatedAt) AND (attribute_not_exists(#status) OR #status <> :deleted)'
+          : 'attribute_not_exists(updatedAt) OR updatedAt <= :updatedAt',
+        ...(guardNotDeleted ? { ExpressionAttributeNames: { '#status': 'status' } } : {}),
         ExpressionAttributeValues: {
           ':updatedAt': record.updatedAt,
+          ...(guardNotDeleted ? { ':deleted': 'deleted' } : {}),
         },
       }),
     );
@@ -209,6 +248,7 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
   ): Promise<'recorded' | 'duplicate'> {
     const deliveryKey = buildDeliveryKey(input.deliveryId);
     const installKey = buildInstallationKey(input.installation.installationId);
+    const guardNotDeleted = input.installation.status !== 'deleted';
     const transactItems: object[] = [
       {
         Put: {
@@ -242,9 +282,13 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
               ? { ttl: input.deletedTtlEpochSeconds }
               : {}),
           },
-          ConditionExpression: 'attribute_not_exists(updatedAt) OR updatedAt <= :updatedAt',
+          ConditionExpression: guardNotDeleted
+            ? '(attribute_not_exists(updatedAt) OR updatedAt <= :updatedAt) AND (attribute_not_exists(#status) OR #status <> :deleted)'
+            : 'attribute_not_exists(updatedAt) OR updatedAt <= :updatedAt',
+          ...(guardNotDeleted ? { ExpressionAttributeNames: { '#status': 'status' } } : {}),
           ExpressionAttributeValues: {
             ':updatedAt': input.installation.updatedAt,
+            ...(guardNotDeleted ? { ':deleted': 'deleted' } : {}),
           },
         },
       },
@@ -443,6 +487,7 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
                   reviewProfileVersion: input.reviewProfileVersion,
                   status: 'QUEUED',
                   attemptCount: 0,
+                  ...(input.checkRunId !== undefined ? { checkRunId: input.checkRunId } : {}),
                   createdAt: input.receivedAt,
                   updatedAt: input.receivedAt,
                   gsi1pk: prGsiKey,
@@ -585,6 +630,7 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
     readonly updatedAt: string;
   }): Promise<number> {
     const gsi2pk = buildInstallationItemsGsiKey(input.installationId);
+    const repoPrefix = `JOB#review#${String(input.installationId)}#${String(input.repositoryId)}#`;
     let cancelled = 0;
     let lastKey: Record<string, unknown> | undefined;
 
@@ -594,11 +640,9 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
           TableName: this.tableName,
           IndexName: 'GSI2',
           KeyConditionExpression: 'gsi2pk = :gsi2pk AND begins_with(gsi2sk, :prefix)',
-          FilterExpression: 'repositoryId = :repoId',
           ExpressionAttributeValues: {
             ':gsi2pk': gsi2pk,
-            ':prefix': 'JOB#',
-            ':repoId': input.repositoryId,
+            ':prefix': repoPrefix,
           },
           ...(lastKey !== undefined ? { ExclusiveStartKey: lastKey } : {}),
         }),
@@ -736,47 +780,58 @@ export class DynamoDbWebhookRepository implements WebhookIngestionRepository, Ou
   async listPendingOutboxItems(
     createdBeforeIso: string,
     limit: number,
+    options?: { readonly onMalformedDeadLettered?: (() => void) | undefined },
   ): Promise<PendingOutboxItem[]> {
-    const result = (await this.docClient.send(
-      new QueryCommand({
-        TableName: this.tableName,
-        IndexName: 'GSI1',
-        KeyConditionExpression: 'gsi1pk = :gsi1pk AND gsi1sk <= :cutoff',
-        ExpressionAttributeValues: {
-          ':gsi1pk': 'OUTBOX#PENDING',
-          ':cutoff': `${createdBeforeIso}#\uffff`,
-        },
-        Limit: limit,
-      }),
-    )) as {
-      Items?: Array<{
-        outboxId?: string;
-        createdAt?: string;
-        attemptCount?: number;
-        payload?: unknown;
-      }>;
-    };
-
     const items: PendingOutboxItem[] = [];
-    for (const raw of result.Items ?? []) {
-      const parsedMessage = ReviewQueueMessageSchema.safeParse(raw.payload);
-      if (!parsedMessage.success || !raw.outboxId || !raw.createdAt) {
-        if (raw.outboxId) {
-          await this.markDeadLettered(
-            raw.outboxId,
-            new Date().toISOString(),
-            'malformed_outbox_payload',
-          );
+    let lastKey: Record<string, unknown> | undefined;
+
+    do {
+      const remaining = Math.max(1, limit - items.length);
+      const result = (await this.docClient.send(
+        new QueryCommand({
+          TableName: this.tableName,
+          IndexName: 'GSI1',
+          KeyConditionExpression: 'gsi1pk = :gsi1pk AND gsi1sk <= :cutoff',
+          ExpressionAttributeValues: {
+            ':gsi1pk': 'OUTBOX#PENDING',
+            ':cutoff': `${createdBeforeIso}#\uffff`,
+          },
+          Limit: remaining,
+          ...(lastKey !== undefined ? { ExclusiveStartKey: lastKey } : {}),
+        }),
+      )) as {
+        Items?: Array<{
+          outboxId?: string;
+          createdAt?: string;
+          attemptCount?: number;
+          payload?: unknown;
+        }>;
+        LastEvaluatedKey?: Record<string, unknown> | undefined;
+      };
+
+      for (const raw of result.Items ?? []) {
+        const parsedMessage = ReviewQueueMessageSchema.safeParse(raw.payload);
+        if (!parsedMessage.success || !raw.outboxId || !raw.createdAt) {
+          if (raw.outboxId) {
+            await this.markDeadLettered(
+              raw.outboxId,
+              new Date().toISOString(),
+              'malformed_outbox_payload',
+            );
+            options?.onMalformedDeadLettered?.();
+          }
+          continue;
         }
-        continue;
+        items.push({
+          outboxId: raw.outboxId,
+          createdAt: raw.createdAt,
+          attemptCount: typeof raw.attemptCount === 'number' ? raw.attemptCount : 0,
+          message: parsedMessage.data,
+        });
       }
-      items.push({
-        outboxId: raw.outboxId,
-        createdAt: raw.createdAt,
-        attemptCount: typeof raw.attemptCount === 'number' ? raw.attemptCount : 0,
-        message: parsedMessage.data,
-      });
-    }
+
+      lastKey = result.LastEvaluatedKey;
+    } while (lastKey !== undefined && items.length < limit);
 
     return items;
   }

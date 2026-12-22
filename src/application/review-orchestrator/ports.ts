@@ -72,6 +72,9 @@ export interface ValidateResult {
   readonly validFindingsCount: number;
   readonly outcome: PublicationOutcome;
   readonly validatedResult: unknown;
+  readonly publishedFindingsCount?: number | undefined;
+  readonly inlineFindingsCount?: number | undefined;
+  readonly suppressedFindingsCount?: number | undefined;
 }
 
 export interface PublishResult {

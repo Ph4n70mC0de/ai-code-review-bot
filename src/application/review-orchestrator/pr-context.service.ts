@@ -212,6 +212,18 @@ export class PrContextService {
 
       let patch = file.patch ?? '';
       let parsedDiff = parseUnifiedDiffPatch(patch);
+      const patchTokens = estimateTokens(patch);
+
+      // Check patch token budget BEFORE calling getFileContent to avoid wasted GitHub API requests.
+      if (
+        preparedFiles.length > 0 &&
+        totalEstimatedTokens + patchTokens > activeBudget.maxContextTokens
+      ) {
+        partialReasons.add('max_context_tokens_budget_exceeded');
+        skippedFiles.push({ path: file.filename, reason: 'budget_exceeded' });
+        continue;
+      }
+
       const fetched = await this.githubClient.getFileContent({
         installationId: message.installationId,
         owner,
@@ -228,8 +240,16 @@ export class PrContextService {
           )
         : null;
 
-      let fileTokens =
-        estimateTokens(patch) + (surroundingContext ? estimateTokens(surroundingContext) : 0);
+      let fileTokens = patchTokens + (surroundingContext ? estimateTokens(surroundingContext) : 0);
+
+      // Shed surroundingContext before dropping the file if the patch alone fits within remaining budget.
+      if (
+        preparedFiles.length > 0 &&
+        totalEstimatedTokens + fileTokens > activeBudget.maxContextTokens
+      ) {
+        surroundingContext = null;
+        fileTokens = patchTokens;
+      }
 
       if (
         preparedFiles.length > 0 &&

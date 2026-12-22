@@ -211,6 +211,8 @@ Key CloudFormation outputs emitted by every stack:
 - `ReviewQueueUrl`
 - `ReviewDlqUrl`
 - `OutboxStreamDlqUrl`
+- `AlertsTopicArn`
+- `OperationalDashboardName`
 
 ---
 

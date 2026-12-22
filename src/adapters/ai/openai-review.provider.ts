@@ -345,6 +345,17 @@ export class OpenAIReviewProvider implements ReviewProvider {
     try {
       rawJson = await response.json();
     } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.name === 'AbortError' || error.name === 'TimeoutError')
+      ) {
+        throw new AppError({
+          code: 'AI_PROVIDER_UNAVAILABLE',
+          retryClass: 'retryable',
+          message: 'OpenAI request timed out while reading response body.',
+          cause: error,
+        });
+      }
       throw new AppError({
         code: 'AI_OUTPUT_INVALID',
         message: 'OpenAI response HTTP body was not valid JSON.',
@@ -352,7 +363,25 @@ export class OpenAIReviewProvider implements ReviewProvider {
       });
     }
 
-    return parseResponsesPayload(rawJson);
+    const parsed = parseResponsesPayload(rawJson);
+    if (parsed.status === 'failed' || parsed.status === 'cancelled') {
+      throw new AppError({
+        code: 'AI_PROVIDER_UNAVAILABLE',
+        retryClass: 'retryable',
+        message: `OpenAI response ended with status "${parsed.status}".`,
+        metadata: {
+          inputTokens: parsed.inputTokens,
+          outputTokens: parsed.outputTokens,
+          estimatedCostUsd: estimateModelCostUsd(
+            this.model,
+            parsed.inputTokens,
+            parsed.outputTokens,
+            this.pricingOverrides,
+          ),
+        },
+      });
+    }
+    return parsed;
   }
 
   private validateStructuredText(
@@ -360,14 +389,6 @@ export class OpenAIReviewProvider implements ReviewProvider {
   ):
     | { ok: true; output: ReturnType<typeof AiReviewOutputSchema.parse> }
     | { ok: false; reason: string } {
-    if (parsed.status === 'failed' || parsed.status === 'cancelled') {
-      throw new AppError({
-        code: 'AI_PROVIDER_UNAVAILABLE',
-        retryClass: 'retryable',
-        message: `OpenAI response ended with status "${parsed.status}".`,
-      });
-    }
-
     if (parsed.status === 'incomplete') {
       return { ok: false, reason: 'Model response status was incomplete.' };
     }
@@ -504,7 +525,18 @@ export class OpenAIReviewProvider implements ReviewProvider {
       const priorOutputSnippet = current.outputText
         ? neutralizeTrustBoundaryTags(redactCodeSnippet(current.outputText)).slice(0, 6_000)
         : '(empty output)';
-      const boundedUserPrompt = input.userPrompt.slice(0, 64_000);
+      const maxPromptChars = 64_000;
+      let boundedUserPrompt = input.userPrompt;
+      if (boundedUserPrompt.length > maxPromptChars) {
+        const closingTag = '</untrusted_pr_data>';
+        const closeIndex = boundedUserPrompt.lastIndexOf(closingTag);
+        if (closeIndex !== -1) {
+          const innerLimit = Math.max(0, maxPromptChars - closingTag.length - 40);
+          boundedUserPrompt = `${boundedUserPrompt.slice(0, Math.min(closeIndex, innerLimit))}\n...[truncated for repair]\n${closingTag}`;
+        } else {
+          boundedUserPrompt = `${boundedUserPrompt.slice(0, maxPromptChars)}\n...[truncated for repair]`;
+        }
+      }
       const repairPrompt = [
         boundedUserPrompt,
         '',

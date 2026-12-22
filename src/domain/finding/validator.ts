@@ -65,7 +65,78 @@ const EVIDENCE_STOPWORDS = new Set([
   'items',
   'object',
   'array',
+  'from',
+  'this',
+  'that',
+  'with',
+  'user',
+  'true',
+  'false',
+  'null',
+  'type',
+  'call',
+  'name',
+  'when',
+  'into',
+  'have',
+  'uses',
+  'used',
+  'using',
+  'where',
+  'then',
+  'else',
+  'only',
+  'also',
+  'more',
+  'some',
+  'each',
+  'most',
+  'very',
+  'just',
+  'like',
+  'make',
+  'does',
+  'will',
+  'should',
+  'could',
+  'would',
+  'might',
+  'query',
+  'parameter',
+  'untrusted',
+  'variable',
+  'request',
+  'response',
+  'method',
+  'class',
 ]);
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function hasWordMatch(haystack: string, token: string): boolean {
+  const escaped = escapeRegExp(token);
+  return new RegExp(`(?<![a-z0-9_$])${escaped}(?![a-z0-9_$])`, 'i').test(haystack);
+}
+
+function getTargetLineSnippet(
+  file: PreparedReviewFile,
+  lineStart: number,
+  lineEnd: number,
+  side: 'LEFT' | 'RIGHT',
+): string {
+  const matchedLines: string[] = [];
+  for (const hunk of file.parsedDiff.hunks) {
+    for (const line of hunk.lines) {
+      const lineNum = side === 'LEFT' ? line.oldLine : line.newLine;
+      if (lineNum !== null && lineNum >= lineStart - 1 && lineNum <= lineEnd + 1) {
+        matchedLines.push(line.content);
+      }
+    }
+  }
+  return matchedLines.join('\n').toLowerCase();
+}
 
 function normalizeCandidatePath(rawPath: string): string | null {
   if (rawPath.includes('\0')) {
@@ -109,7 +180,25 @@ function isEvidenceGroundedInFile(evidence: string, file: PreparedReviewFile): b
     .split(/[^a-z0-9_$.]+/)
     .filter((token) => token.length >= 4 && !EVIDENCE_STOPWORDS.has(token));
 
-  return tokens.some((token) => haystack.includes(token));
+  return tokens.some((token) => hasWordMatch(haystack, token));
+}
+
+function isEvidenceGroundedInTargetLines(
+  evidence: string,
+  file: PreparedReviewFile,
+  lineStart: number,
+  lineEnd: number,
+  side: 'LEFT' | 'RIGHT',
+): boolean {
+  const snippet = getTargetLineSnippet(file, lineStart, lineEnd, side);
+  if (snippet.length === 0) {
+    return false;
+  }
+  const tokens = evidence
+    .toLowerCase()
+    .split(/[^a-z0-9_$]+/)
+    .filter((token) => token.length >= 2 && !EVIDENCE_STOPWORDS.has(token));
+  return tokens.some((token) => hasWordMatch(snippet, token));
 }
 
 function sanitizeFindingFields(
@@ -225,15 +314,22 @@ export function validateCandidateFindings(
       !candidate.source.includes('static-analysis') &&
       (candidate.severity === 'critical' || candidate.severity === 'high');
     if (isAiOnlyHighImpact) {
-      const trimmedEvidence = candidate.evidence.trim();
-      const wordCount = trimmedEvidence.split(/\s+/).filter((w) => w.length > 0).length;
-      if (!evidenceGrounded && (trimmedEvidence.length < 15 || wordCount < 3)) {
+      const targetGrounded =
+        inlineEligible &&
+        isEvidenceGroundedInTargetLines(
+          candidate.evidence,
+          file,
+          candidate.line_start,
+          candidate.line_end,
+          candidate.side,
+        );
+      if (!evidenceGrounded && !targetGrounded) {
         rejectedFindings.push({
           findingId: candidate.finding_id,
           path: normalizedPath,
           reason: 'weak_evidence',
           detail:
-            'High/critical AI finding requires grounded or descriptive evidence (at least 15 characters and 3 words).',
+            'High/critical AI finding requires evidence grounded in the changed file or target lines.',
         });
         continue;
       }

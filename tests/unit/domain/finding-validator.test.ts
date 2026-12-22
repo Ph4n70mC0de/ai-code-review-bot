@@ -147,24 +147,28 @@ describe('validateCandidateFindings', () => {
     expect(result.rejectedFindings[0]?.reason).toBe('unmapped_line_and_ungrounded_evidence');
   });
 
-  it('accepts paraphrased and short-identifier evidence on inline-eligible AI High/Critical findings while rejecting trivial text', () => {
+  it('rejects fabricated inline-eligible AI High/Critical evidence while accepting grounded or target-line-referenced evidence', () => {
     const context = makeContext();
-    const paraphrased = makeCandidate({
+    const grounded = makeCandidate({
       finding_id: 'dddddddddddddddddddddddd',
       evidence: 'The changed query concatenates an untrusted user id into a SQL statement.',
     });
-    const shortId = makeCandidate({
+    const fabricated = makeCandidate({
       finding_id: 'eeeeeeeeeeeeeeeeeeeeeeee',
-      evidence: 'Uses eval(x) on user input',
+      evidence: 'Remote buffer overflow corrupts kernel heap allocator metadata.',
     });
     const trivial = makeCandidate({
       finding_id: 'ffffffffffffffffffffffff',
       evidence: 'bad bug',
     });
 
-    const result = validateCandidateFindings([paraphrased, shortId, trivial], context);
-    expect(result.validFindings).toHaveLength(2);
-    expect(result.rejectedFindings).toHaveLength(1);
-    expect(result.rejectedFindings[0]?.reason).toBe('weak_evidence');
+    const result = validateCandidateFindings([grounded, fabricated, trivial], context);
+    expect(result.validFindings).toHaveLength(1);
+    expect(result.validFindings[0]?.finding_id).toBe('dddddddddddddddddddddddd');
+    expect(result.rejectedFindings).toHaveLength(2);
+    expect(result.rejectedFindings.map((r) => r.reason)).toEqual([
+      'weak_evidence',
+      'weak_evidence',
+    ]);
   });
 });

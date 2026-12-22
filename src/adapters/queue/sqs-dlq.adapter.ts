@@ -43,7 +43,7 @@ export class SqsDlqAdapter implements DlqQueueAdapter {
           QueueUrl: this.dlqUrl,
           MaxNumberOfMessages: chunkSize,
           WaitTimeSeconds: this.waitTimeSeconds,
-          VisibilityTimeout: 60,
+          VisibilityTimeout: 300,
           MessageSystemAttributeNames: ['ApproximateReceiveCount', 'SentTimestamp'],
         }),
       )) as {

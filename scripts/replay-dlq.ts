@@ -27,6 +27,7 @@ export interface ReplayCliConfig {
   readonly dryRun: boolean;
   readonly confirmed: boolean;
   readonly purgeIneligible: boolean;
+  readonly allowSkipFreshness?: boolean | undefined;
   readonly replayedBy?: string | undefined;
   readonly reason?: string | undefined;
   readonly reviewIdFilter?: string | undefined;
@@ -46,6 +47,7 @@ export function parseReplayCliArgs(
   let forceDryRun = false;
   let confirmed = false;
   let purgeIneligible = false;
+  let allowSkipFreshness = false;
   let replayedBy: string | undefined;
   let reason: string | undefined;
   let reviewIdFilter: string | undefined;
@@ -140,6 +142,9 @@ export function parseReplayCliArgs(
       case '--purge-ineligible':
         purgeIneligible = true;
         break;
+      case '--allow-skip-freshness':
+        allowSkipFreshness = true;
+        break;
       default:
         break;
     }
@@ -157,6 +162,7 @@ export function parseReplayCliArgs(
     dryRun,
     confirmed,
     purgeIneligible,
+    allowSkipFreshness,
     ...(replayedBy !== undefined ? { replayedBy } : {}),
     ...(reason !== undefined ? { reason } : {}),
     ...(reviewIdFilter !== undefined ? { reviewIdFilter } : {}),
@@ -169,6 +175,12 @@ export async function runReplayCli(config: ReplayCliConfig): Promise<DlqReplayRe
   if (!config.dlqUrl || !config.tableName || (requiresQueueUrl && !config.queueUrl)) {
     throw new Error(
       'Missing required configuration: provide --dlq-url (or REVIEW_DLQ_URL), --table-name (or TABLE_NAME), and --queue-url (or REVIEW_QUEUE_URL) for live replay.',
+    );
+  }
+
+  if (requiresQueueUrl && !config.githubSecretArn && !config.allowSkipFreshness) {
+    throw new Error(
+      'Missing --github-secret-arn (or GITHUB_APP_PRIVATE_KEY_SECRET_ARN) required to verify PR head freshness before live replay. Pass --allow-skip-freshness only for emergency overrides.',
     );
   }
 

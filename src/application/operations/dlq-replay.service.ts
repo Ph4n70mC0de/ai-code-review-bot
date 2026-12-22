@@ -338,6 +338,22 @@ export class DlqReplayService {
       }
     }
 
+    if (this.repository.isRepositoryConfigEnabled) {
+      const configEnabled = await this.repository.isRepositoryConfigEnabled(
+        queueMessage.installationId,
+        queueMessage.repositoryId,
+      );
+      if (!configEnabled) {
+        return this.releaseOrPurgeIneligible(
+          msg,
+          baseReport,
+          'skipped_repository_disabled',
+          `Repository ${String(queueMessage.repositoryId)} opted out via RepositoryConfig.`,
+          canPurge,
+        );
+      }
+    }
+
     const job = await this.repository.getById(queueMessage.reviewId);
     if (!job) {
       return this.releaseOrPurgeIneligible(
@@ -345,6 +361,21 @@ export class DlqReplayService {
         baseReport,
         'skipped_job_not_found',
         `No ReviewJob record found for ${queueMessage.reviewId}.`,
+        canPurge,
+      );
+    }
+
+    if (
+      job.installationId !== queueMessage.installationId ||
+      job.repositoryId !== queueMessage.repositoryId ||
+      job.pullNumber !== queueMessage.pullNumber ||
+      job.headSha !== queueMessage.headSha
+    ) {
+      return this.releaseOrPurgeIneligible(
+        msg,
+        { ...baseReport, jobStatus: job.status },
+        'skipped_malformed',
+        'DLQ message tenant/job metadata does not match persisted ReviewJob record.',
         canPurge,
       );
     }
@@ -372,7 +403,8 @@ export class DlqReplayService {
         existingPublication.outcome === 'PARTIAL' &&
         (job.status === 'PARTIAL' || job.status === 'QUEUED')
       ) {
-        replayPublicationVersion = `${effectivePubVersion}-replay-${this.now().getTime().toString(36)}`;
+        const stableId = msg.messageId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) || 'dlq';
+        replayPublicationVersion = `${effectivePubVersion}-replay-${stableId}`;
       } else {
         return this.releaseOrPurgeIneligible(
           msg,
@@ -409,6 +441,7 @@ export class DlqReplayService {
     const replayedAt = this.now().toISOString();
     const resetResult = await this.repository.resetForOperatorReplay({
       reviewId: queueMessage.reviewId,
+      installationId: queueMessage.installationId,
       replayedBy: ctx.replayedBy,
       reason: ctx.reason,
       replayedAt,

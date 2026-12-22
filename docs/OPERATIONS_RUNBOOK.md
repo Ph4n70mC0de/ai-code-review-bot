@@ -32,12 +32,12 @@ This runbook documents production and staging procedures for the AWS serverless 
   1. Generate a high-entropy webhook secret (`openssl rand -hex 32`).
   2. Update `GithubWebhookSecret` in AWS Secrets Manager and update the identical webhook secret in GitHub App settings together.
   3. Wait up to 5 minutes (or trigger `WebhookFunction` reload) for `SecretsManagerWebhookSecretProvider` cache TTL expiry.
-  4. Verify GitHub App Advanced -> Recent Deliveries returns `202 Accepted` on a fresh ping/PR delivery.
+  4. Verify GitHub App Advanced -> Recent Deliveries returns `200 OK` on a fresh `ping` delivery (and `202 Accepted` on eligible PR events).
   5. Redeliver any legitimate webhook events that received `401 Unauthorized` during cutover from the GitHub App Recent Deliveries tab; `WebhookIngestionService` enforces idempotency on `X-GitHub-Delivery` and `reviewId`.
 
 ## 3. Model-Provider Outage or Account Quota Exhaustion
 
-- **Trigger:** Spike in `AI_PROVIDER_UNAVAILABLE` / `AI_PROVIDER_RATE_LIMITED` logs or elevated `ReviewWorkerErrorsAlarm`.
+- **Trigger:** Spike in `AI_PROVIDER_UNAVAILABLE` / `AI_PROVIDER_RATE_LIMITED` logs or elevated `WorkerErrorsAlarm`.
 - **Procedure:**
   1. Check OpenAI status page and API quota/billing dashboard (`OpenAiApiKeySecret` account).
   2. Verify `AiReviewService` partial fallback behavior: on `AI_PROVIDER_UNAVAILABLE` (5xx/timeout) or `AI_OUTPUT_INVALID`, deterministic static analysis (`BuiltInStaticAnalyzer` + optional `SemgrepAdapter`) continues completing jobs as `PARTIAL` with `neutral` Check Runs disclosing `ai_provider_unavailable`.
@@ -140,3 +140,6 @@ This runbook documents production and staging procedures for the AWS serverless 
   - **Lambda Errors & Throttles:** across all 5 functions (`WebhookFunction`, `OutboxDispatcherFunction`, `OutboxReconcilerFunction`, `ReviewWorkerFunction`, `UninstallCleanupFunction`).
   - **Processing Latency:** p50 and p95 `Duration` for `WebhookFunction` and `ReviewWorkerFunction`.
   - **API Gateway Ingress Traffic & Errors:** request `Count`, `4xx`, `5xx`, and p95 `Latency`.
+  - **Application Outcomes, Spend & Throughput (EMF):** `WebhookAccepted`, `WebhookDuplicate`, `WebhookSignatureFailure`, `ReviewJobCompleted`, `ReviewJobPartial`, `ReviewJobFailedPermanent`, `UniquePrReviewed`, `RevisionJobCompleted`, `AiEstimatedCostUsd`, `AiProviderError`, `AiProviderRateLimited`, `GitHubRateLimited`, `OutboxDeadLettered`, `FindingsPublished`, `FindingsInline`, `FindingsSuppressed`, `AiLatencyMs`, `ReviewDurationMs`, and `OutboxOldestAgeSeconds`.
+  - **Alerts Topic:** All CloudWatch alarms notify `AlertsTopicArn`.
+  - **Repository Configuration CLI:** Manage per-repository overrides (`FR-016`) via `npm run ops:repo-config -- --action <get|set|delete> --installation-id <id> --repository-id <id> --table-name <ReviewJobsTableName>`.

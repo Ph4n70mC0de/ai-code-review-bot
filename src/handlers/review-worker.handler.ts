@@ -116,7 +116,6 @@ export function buildProductionReviewPipeline(params: {
   const findingValidationService = new FindingValidationService({
     resourceCatalogue,
     logger: params.logger,
-    metrics,
   });
 
   const publisher = new GitHubReviewPublisher({
@@ -199,8 +198,13 @@ function getDefaultHandler(): (event: SqsBatchEvent) => Promise<BatchResponse> {
     repository,
     pipeline,
     logger,
+    batchTimeBudgetMs: 115_000,
     fairnessLimiter: operationalStore,
     uniquePrTracker: operationalStore,
+    isRepositoryConfigEnabled: async (installationId, repositoryId) => {
+      const config = await operationalStore.getRepositoryConfig(installationId, repositoryId);
+      return config?.enabled !== false;
+    },
     metrics,
     ...(visibilityAdapter !== undefined ? { visibilityAdapter } : {}),
   });

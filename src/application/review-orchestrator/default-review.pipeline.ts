@@ -239,6 +239,9 @@ export class DefaultReviewPipeline implements ReviewPipeline {
       validFindingsCount: validationResult.publishedFindings.length,
       outcome,
       validatedResult: validatedEnvelope,
+      publishedFindingsCount: validationResult.publishedFindings.length,
+      inlineFindingsCount: validationResult.inlineFindings.length,
+      suppressedFindingsCount: validationResult.suppressedFindings.length,
     };
   };
 

@@ -34,6 +34,8 @@ export interface EvaluationMetricsSummary {
   readonly falsePositiveRate: number;
   readonly locationAccuracy: number;
   readonly severityAgreement: number;
+  readonly actionabilityRate: number;
+  readonly resourceRelevanceRate: number;
   readonly duplicateRate: number;
   readonly averageCostUsd: number;
   readonly averageLatencyMs: number;
@@ -65,6 +67,8 @@ export function computeEvaluationMetrics(
   let duplicates = 0;
   let locationMatches = 0;
   let severityMatches = 0;
+  let actionableCount = 0;
+  let resourceRelevantCount = 0;
   let totalCostUsd = 0;
   let totalLatencyMs = 0;
 
@@ -83,6 +87,13 @@ export function computeEvaluationMetrics(
         duplicates += 1;
       } else {
         seenKeys.add(dedupeKey);
+      }
+
+      if (actual.recommendation.trim().length >= 10) {
+        actionableCount += 1;
+      }
+      if (actual.category !== 'security' || actual.resource_ids.length > 0) {
+        resourceRelevantCount += 1;
       }
 
       const matchIndex = item.expected.findIndex(
@@ -115,6 +126,8 @@ export function computeEvaluationMetrics(
   const falsePositiveRate = totalPredicted === 0 ? 0 : falsePositives / totalPredicted;
   const locationAccuracy = truePositives === 0 ? 1 : locationMatches / truePositives;
   const severityAgreement = truePositives === 0 ? 1 : severityMatches / truePositives;
+  const actionabilityRate = totalPredicted === 0 ? 1 : actionableCount / totalPredicted;
+  const resourceRelevanceRate = totalPredicted === 0 ? 1 : resourceRelevantCount / totalPredicted;
   const duplicateRate = totalPredicted === 0 ? 0 : duplicates / totalPredicted;
   const count = Math.max(1, cases.length);
 
@@ -131,6 +144,8 @@ export function computeEvaluationMetrics(
     falsePositiveRate,
     locationAccuracy,
     severityAgreement,
+    actionabilityRate,
+    resourceRelevanceRate,
     duplicateRate,
     averageCostUsd: totalCostUsd / count,
     averageLatencyMs: totalLatencyMs / count,

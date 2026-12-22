@@ -7,7 +7,8 @@ export type InstallationItemEntityType =
   | 'REVIEW_JOB'
   | 'OUTBOX'
   | 'PUBLICATION'
-  | 'REVIEW_USAGE';
+  | 'REVIEW_USAGE'
+  | 'UNIQUE_PR_WEEK';
 
 export interface InstallationScopedItem {
   readonly pk: string;

@@ -67,7 +67,11 @@ export interface WebhookIngestionRepository {
     installationId: number,
     repositoryId: number,
     headSha: string,
-  ): Promise<{ readonly pullNumber: number; readonly baseSha: string } | null>;
+  ): Promise<{
+    readonly pullNumber: number;
+    readonly baseSha: string;
+    readonly status?: string | undefined;
+  } | null>;
   upsertInstallation(record: InstallationRecord): Promise<void>;
   recordDeliveryAndUpsertInstallation?(
     input: RecordDeliveryOnlyInput & {
@@ -118,7 +122,11 @@ export interface OutboxRepository {
   markDispatched(outboxId: string, dispatchedAt: string, ttlEpochSeconds?: number): Promise<void>;
   incrementAttempt(outboxId: string, attemptedAt: string): Promise<void>;
   markDeadLettered?(outboxId: string, failedAt: string, reason: string): Promise<void>;
-  listPendingOutboxItems(createdBeforeIso: string, limit: number): Promise<PendingOutboxItem[]>;
+  listPendingOutboxItems(
+    createdBeforeIso: string,
+    limit: number,
+    options?: { readonly onMalformedDeadLettered?: (() => void) | undefined },
+  ): Promise<PendingOutboxItem[]>;
 }
 
 export interface ReviewQueuePublisher {

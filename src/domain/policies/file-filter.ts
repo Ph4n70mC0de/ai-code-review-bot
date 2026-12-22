@@ -103,15 +103,15 @@ const SECURITY_PRIORITY_PATTERNS: readonly RegExp[] = [
  * Rejects absolute paths, null bytes, or directory traversal segments (`..`).
  */
 export function isUnsafeRepositoryPath(filePath: string): boolean {
-  if (filePath.length === 0 || filePath.includes('\0')) {
+  if (filePath.length === 0 || /[\0\r\n]/.test(filePath)) {
     return true;
   }
   const normalized = filePath.replace(/\\/g, '/');
-  if (normalized.startsWith('/')) {
+  if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) {
     return true;
   }
   const segments = normalized.split('/');
-  return segments.some((seg) => seg === '..' || seg === '.');
+  return segments.some((seg) => seg.length === 0 || seg === '..' || seg === '.');
 }
 
 /**
@@ -132,6 +132,7 @@ export function isSecretBearingPath(filePath: string): boolean {
   if (
     baseName.endsWith('.pem') ||
     baseName.endsWith('.key') ||
+    baseName.endsWith('.p8') ||
     baseName.endsWith('.p12') ||
     baseName.endsWith('.pfx') ||
     baseName.endsWith('.jks')
@@ -140,13 +141,17 @@ export function isSecretBearingPath(filePath: string): boolean {
   }
 
   if (
+    baseName === '.envrc' ||
     baseName === '.npmrc' ||
     baseName === '.pypirc' ||
     baseName === '.netrc' ||
     baseName === 'id_rsa' ||
     baseName === 'id_ed25519' ||
+    baseName === 'id_ecdsa' ||
+    baseName === 'id_dsa' ||
     baseName === 'credentials.json' ||
-    baseName === 'secrets.json'
+    baseName === 'secrets.json' ||
+    baseName === 'service-account.json'
   ) {
     return true;
   }
@@ -214,7 +219,11 @@ function isGeneratedOrMinifiedPath(normalizedPath: string): boolean {
 }
 
 function matchesExcludedPrefix(normalizedPath: string, rawPrefix: string): boolean {
-  const prefix = rawPrefix.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  let prefix = rawPrefix.replace(/\\/g, '/').trim();
+  while (prefix.startsWith('./')) {
+    prefix = prefix.slice(2);
+  }
+  prefix = prefix.replace(/^\/+|\/+$/g, '');
   if (prefix.length === 0) {
     return false;
   }

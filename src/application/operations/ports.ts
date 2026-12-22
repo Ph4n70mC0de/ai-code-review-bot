@@ -18,6 +18,7 @@ export interface DlqQueueAdapter {
 
 export interface OperatorReplayResetInput {
   readonly reviewId: string;
+  readonly installationId?: number | undefined;
   readonly replayedBy: string;
   readonly reason: string;
   readonly replayedAt: string;
@@ -31,5 +32,6 @@ export interface OperatorReplayRepository extends Pick<
   | 'getPublication'
   | 'recordReplayMetadata'
 > {
+  isRepositoryConfigEnabled?(installationId: number, repositoryId: number): Promise<boolean>;
   resetForOperatorReplay(input: OperatorReplayResetInput): Promise<TransitionResult>;
 }

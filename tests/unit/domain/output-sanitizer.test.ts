@@ -42,4 +42,21 @@ describe('finding output sanitizer', () => {
     expect(sanitized).not.toContain('AKIAIOSFODNN7EXAMPLE');
     expect(sanitized).not.toContain('```');
   });
+
+  it('blocks escaped brackets, deep nesting, entity-encoded schemes, protocol-relative URLs, mailto, and SVG data URLs', () => {
+    const samples = [
+      '[click \\]here](https&#58;//evil.com/phish)',
+      '![pixel \\]](//evil.com/track.png)',
+      '[[[nested]]](https&#58;//evil.com)',
+      '[click \\]here](mailto:phish@evil.com)',
+      '[click \\]here](data:image/svg+xml;base64,PHN2Zz4=)',
+      '[x \\]]: //evil.com/phish\n[x \\]]',
+    ];
+    for (const sample of samples) {
+      const sanitized = sanitizeMarkdownText(sample, 500);
+      expect(sanitized).not.toContain('evil.com');
+      expect(sanitized).not.toContain('mailto:');
+      expect(sanitized).not.toContain('image/svg+xml');
+    }
+  });
 });
