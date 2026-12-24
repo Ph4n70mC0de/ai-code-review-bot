@@ -34,7 +34,7 @@
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1194.0",
     "@aws-sdk/client-secrets-manager": "^3.1194.0",
-    "@aws-sdk/client-sqs": "^3.1191.0",
+    "@aws-sdk/client-sqs": "^3.1194.0",
     "@aws-sdk/lib-dynamodb": "^3.1194.0",
     "@octokit/auth-app": "^8.3.1",
     "@octokit/rest": "^22.0.1",
