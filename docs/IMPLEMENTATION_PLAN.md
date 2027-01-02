@@ -1365,7 +1365,7 @@ Tasks:
 - [x] Define cost ceiling per review and per week.
 - [x] Choose the primary AWS region and environment strategy.
 - [x] Create repository, branch protection, contribution policy, and security reporting process.
-- [ ] Create issue labels, milestones, and release conventions.
+- [x] Create issue labels, milestones, and release conventions.
 - [x] Record accepted architecture decisions as ADRs.
 
 **Exit gate:** Product scope, data handling, initial stack, permission model, and success metrics are approved.
@@ -1534,7 +1534,7 @@ Tasks:
 - [ ] Collect maintainer feedback and false-positive labels.
 - [ ] Monitor completion time, cost, DLQ, findings, and rate limits.
 - [ ] Adjust thresholds, prompt versions, file filters, and resource catalogue.
-- [ ] Publish installation instructions, privacy notice, permissions explanation, and support contact.
+- [x] Publish installation instructions, privacy notice, permissions explanation, and support contact.
 - [ ] Enable a small external beta cohort with opt-in.
 
 **Exit gate:** Beta quality and operational metrics meet agreed thresholds for a sustained observation period; no unresolved critical security issues.
@@ -1547,12 +1547,12 @@ Tasks:
 
 - [ ] Roll out progressively by installation/repository feature flag.
 - [ ] Monitor weekly completion, p95 latency, cost, false-positive rate, and maintainer feedback.
-- [ ] Establish regular prompt/model/scanner evaluation.
+- [x] Establish regular prompt/model/scanner evaluation.
 - [ ] Rotate secrets and update dependencies on schedule.
-- [ ] Review resource catalogue links periodically.
-- [ ] Maintain changelog, ADRs, and runbooks.
+- [x] Review resource catalogue links periodically.
+- [x] Maintain changelog, ADRs, and runbooks.
 - [ ] Conduct quarterly permission, privacy, and threat-model reviews.
-- [ ] Define deprecation and migration process for model/provider changes.
+- [x] Define deprecation and migration process for model/provider changes.
 
 **Exit gate:** Production operations, ownership, support, security response, and improvement cadence are established.
 

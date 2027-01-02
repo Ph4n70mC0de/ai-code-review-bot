@@ -1,0 +1,30 @@
+name: Bug Report
+description: Report unexpected behavior in the AI Code Review Bot
+title: '[bug]: '
+labels: ['bug']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please **do not include secrets, webhook payloads containing private data, or API tokens**.
+  - type: input
+    id: correlation_id
+    attributes:
+      label: Correlation ID / Review ID (if known)
+      placeholder: corr-... / review#...
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce / relevant logs (redacted)

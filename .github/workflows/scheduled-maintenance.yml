@@ -1,0 +1,39 @@
+name: Scheduled Maintenance
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  maintenance:
+    name: Catalogue Links, Evaluation Smoke, Release Checks & Audit
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run release readiness checks
+        run: npm run release:check
+
+      - name: Run deterministic AI evaluation suite
+        run: npm run test:eval
+
+      - name: Validate curated learning resource links
+        run: npm run ops:validate-catalogue
+
+      - name: Audit dependencies
+        run: npm audit --audit-level=high

@@ -34,3 +34,10 @@ Individual checks:
 - **No untrusted code execution:** Never execute contributor-controlled PR code, build scripts, or package installs in the review pipeline.
 - **Secret hygiene:** Never commit `.env` files, API keys, private keys, or webhook secrets. Never log tokens, authorization headers, or raw source payloads.
 - **Documentation integrity:** Update ADRs, runbooks, or specs when changing architecture, permissions, or operational behavior.
+
+## Release & Issue Conventions
+
+- **Commit messages:** Follow Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `build:`, `ci:`).
+- **Versioning:** Follow Semantic Versioning (`MAJOR.MINOR.PATCH`) and record notable user-facing and operational changes in [CHANGELOG.md](CHANGELOG.md).
+- **Standard issue labels:** `bug`, `enhancement`, `security`, `false-positive`, `documentation`, `dependencies`.
+- **Templates:** Use the issue forms under `.github/ISSUE_TEMPLATE/` and the checklist in `.github/PULL_REQUEST_TEMPLATE.md`.

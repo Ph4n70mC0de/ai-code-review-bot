@@ -1,0 +1,48 @@
+name: False-Positive / Noisy Finding Report
+description: Report an invalid, inaccurate, or overly noisy AI Code Review finding
+title: '[false-positive]: '
+labels: ['false-positive']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping improve review quality. **Do not paste secrets, tokens, or private source code.**
+  - type: input
+    id: repository
+    attributes:
+      label: Repository (owner/repo)
+      placeholder: acme/example
+    validations:
+      required: true
+  - type: input
+    id: pr_url
+    attributes:
+      label: Pull Request URL
+      placeholder: https://github.com/acme/example/pull/123
+    validations:
+      required: true
+  - type: input
+    id: finding_ref
+    attributes:
+      label: Finding title, rule ID, or CWE (and review_id if available)
+      placeholder: 'Potential SQL injection (CWE-89) / builtin.ts.sql-interpolation'
+    validations:
+      required: true
+  - type: dropdown
+    id: label
+    attributes:
+      label: Suggested feedback label
+      options:
+        - false_positive
+        - noisy
+        - helpful
+        - valid
+    validations:
+      required: true
+  - type: textarea
+    id: explanation
+    attributes:
+      label: Why was this finding inaccurate or noisy?
+      description: Summarize the surrounding context (redacted) without exposing secrets or private code.
+    validations:
+      required: true
