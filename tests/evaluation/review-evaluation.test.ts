@@ -194,3 +194,68 @@ describe('AI review evaluation benchmark (deterministic CI gate)', () => {
     expect(metrics.averageLatencyMs).toBeLessThan(1000);
   });
 });
+
+describe.runIf(process.env['EVAL_LIVE'] === 'true')('Live OpenAI AI evaluation benchmark', () => {
+  it('evaluates live OpenAI review provider against the versioned PR fixture suite', async () => {
+    const apiKey = process.env['OPENAI_API_KEY']?.trim();
+    if (!apiKey) {
+      throw new Error('OPENAI_API_KEY must be set when EVAL_LIVE=true');
+    }
+
+    const datasetPath = path.resolve(
+      process.cwd(),
+      'tests/fixtures/evaluation/pr-evaluation-cases.json',
+    );
+    const dataset = JSON.parse(readFileSync(datasetPath, 'utf8')) as EvaluationFixtureDataset;
+
+    const silentLogger = createLogger({ level: 'error', sink: () => undefined });
+    const staticAnalyzer = new BuiltInStaticAnalyzer({ logger: silentLogger });
+    const validationService = new FindingValidationService({
+      resourceCatalogue: new CuratedLearningResourceCatalogue(),
+      logger: silentLogger,
+    });
+    const reviewProvider = new OpenAIReviewProvider({
+      apiKeyProvider: { getApiKey: () => Promise.resolve(apiKey) },
+      model: process.env['OPENAI_MODEL']?.trim() || DEFAULT_OPENAI_MODEL,
+      logger: silentLogger,
+    });
+    const service = new AiReviewService({
+      staticAnalyzer,
+      reviewProvider,
+      logger: silentLogger,
+    });
+
+    const results: EvaluatedCaseResult[] = [];
+    for (const item of dataset.cases) {
+      const evalContext = buildContextFromFixture(item);
+      const execution = await service.execute({
+        reviewId: `eval-live#${item.id}`,
+        correlationId: `corr-eval-live-${item.id}`,
+        context: evalContext,
+      });
+      const validation = await validationService.validateAndSelect({
+        reviewId: `eval-live#${item.id}`,
+        correlationId: `corr-eval-live-${item.id}`,
+        context: evalContext,
+        candidateFindings: execution.candidateFindings,
+        isPartialReview: execution.status === 'partial',
+        abstained: execution.abstained,
+      });
+      results.push({
+        caseId: item.id,
+        expected: item.expectedFindings,
+        predicted: validation.publishedFindings,
+        estimatedCostUsd: execution.usage?.estimatedCostUsd ?? 0,
+        latencyMs: execution.usage?.durationMs ?? 0,
+      });
+    }
+
+    const metrics = computeEvaluationMetrics(results);
+    process.stdout.write(`${JSON.stringify({ liveEvaluationMetrics: metrics }, null, 2)}\n`);
+
+    expect(metrics.precision).toBeGreaterThanOrEqual(0.8);
+    expect(metrics.locationAccuracy).toBeGreaterThanOrEqual(0.9);
+    expect(metrics.duplicateRate).toBeLessThanOrEqual(0.05);
+    expect(metrics.averageCostUsd).toBeLessThanOrEqual(0.05);
+  });
+});

@@ -10,6 +10,7 @@ export interface ReviewUsageMetrics {
   readonly estimatedCostUsd: number;
   readonly durationMs: number;
   readonly repairAttempts: number;
+  readonly modelCalls?: number | undefined;
 }
 
 export interface ReviewAnalysisInput {

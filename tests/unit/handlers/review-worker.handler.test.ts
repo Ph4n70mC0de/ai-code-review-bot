@@ -60,5 +60,6 @@ describe('review worker handler', () => {
     expect(typeof pipeline.analyze).toBe('function');
     expect(typeof pipeline.validate).toBe('function');
     expect(typeof pipeline.publish).toBe('function');
+    expect(typeof pipeline.publishInProgressCheckRun).toBe('function');
   });
 });

@@ -5,9 +5,11 @@ export type InstallationItemEntityType =
   | 'REPOSITORY_INSTALLATION'
   | 'REPOSITORY_CONFIG'
   | 'REVIEW_JOB'
+  | 'REVIEW_FINDING'
   | 'OUTBOX'
   | 'PUBLICATION'
   | 'REVIEW_USAGE'
+  | 'INSTALLATION_BUDGET_BUCKET'
   | 'UNIQUE_PR_WEEK';
 
 export interface InstallationScopedItem {

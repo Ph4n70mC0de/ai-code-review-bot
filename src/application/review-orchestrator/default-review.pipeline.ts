@@ -1,4 +1,7 @@
-import type { ReviewUsageRecorder } from '../../adapters/persistence/dynamodb-operational-store.js';
+import type {
+  ReviewFindingsRecorder,
+  ReviewUsageRecorder,
+} from '../../adapters/persistence/dynamodb-operational-store.js';
 import {
   type RepositoryConfig,
   type RepositoryConfigProvider,
@@ -40,6 +43,7 @@ export interface DefaultReviewPipelineDeps {
   readonly emitInProgressCheckRun?: boolean | undefined;
   readonly repositoryConfigProvider?: RepositoryConfigProvider | undefined;
   readonly usageRecorder?: ReviewUsageRecorder | undefined;
+  readonly findingsRecorder?: ReviewFindingsRecorder | undefined;
 }
 
 interface PipelineContextEnvelope {
@@ -88,6 +92,7 @@ export class DefaultReviewPipeline implements ReviewPipeline {
   private readonly emitInProgressCheckRun: boolean;
   private readonly repositoryConfigProvider: RepositoryConfigProvider | undefined;
   private readonly usageRecorder: ReviewUsageRecorder | undefined;
+  private readonly findingsRecorder: ReviewFindingsRecorder | undefined;
 
   constructor(deps: DefaultReviewPipelineDeps) {
     this.githubClient = deps.githubClient;
@@ -98,6 +103,7 @@ export class DefaultReviewPipeline implements ReviewPipeline {
     this.emitInProgressCheckRun = deps.emitInProgressCheckRun ?? false;
     this.repositoryConfigProvider = deps.repositoryConfigProvider;
     this.usageRecorder = deps.usageRecorder;
+    this.findingsRecorder = deps.findingsRecorder;
   }
 
   readonly checkPrFreshness = async (message: ReviewQueueMessage): Promise<PrFreshnessResult> => {
@@ -273,6 +279,20 @@ export class DefaultReviewPipeline implements ReviewPipeline {
         ? { onCheckRunCreated: input.onCheckRunCreated }
         : {}),
     });
+
+    if (this.findingsRecorder && validationResult.publishedFindings.length > 0) {
+      try {
+        await this.findingsRecorder.recordReviewFindings({
+          reviewId: input.message.reviewId,
+          installationId: input.message.installationId,
+          repositoryId: input.message.repositoryId,
+          findings: validationResult.publishedFindings,
+          recordedAt: new Date().toISOString(),
+        });
+      } catch {
+        // Non-fatal: finding metadata persistence must not fail completed review publication.
+      }
+    }
 
     return {
       outcome: published.outcome,

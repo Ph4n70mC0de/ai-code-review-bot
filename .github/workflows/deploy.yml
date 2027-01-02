@@ -89,6 +89,9 @@ jobs:
             exit 1
           fi
           npm run smoke:endpoint -- --url "$WEBHOOK_URL"
+          if [ -n "$SMOKE_WEBHOOK_SECRET" ]; then
+            E2E_LIVE=true E2E_BASE_URL="$WEBHOOK_URL" E2E_WEBHOOK_SECRET="$SMOKE_WEBHOOK_SECRET" npm run test:e2e
+          fi
 
   deploy-production:
     name: Deploy Production

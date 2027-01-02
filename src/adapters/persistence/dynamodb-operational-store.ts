@@ -9,17 +9,22 @@ import type { BudgetTrackerPort } from '../../application/review-orchestrator/ai
 import type { ReviewUsageMetrics } from '../../application/review-orchestrator/review-provider.port.js';
 import type { FairnessLimiterPort } from '../../application/review-orchestrator/review-worker.service.js';
 import type { FairnessDecision } from '../../domain/policies/operational-controls.js';
+import type { EnrichedFinding } from '../../domain/policies/publication-policy.js';
 import {
   type RepositoryConfig,
   type RepositoryConfigProvider,
   RepositoryConfigSchema,
 } from '../../domain/policies/repository-config.js';
-import { buildInstallationItemsGsiKey } from '../../domain/review/idempotency.js';
+import {
+  buildFindingSortKey,
+  buildInstallationItemsGsiKey,
+} from '../../domain/review/idempotency.js';
 import type { DynamoDocumentClientLike } from './dynamodb-webhook.repository.js';
 
 const ONE_HOUR_SECONDS = 3_600;
 const DAY_SECONDS = 86_400;
 const MICRO_USD_SCALE = 1_000_000;
+const DEFAULT_MAX_INSTALLATION_WEEKLY_BUDGET_USD = 25;
 
 export interface RecordReviewUsageInput {
   readonly reviewId: string;
@@ -31,6 +36,18 @@ export interface RecordReviewUsageInput {
 
 export interface ReviewUsageRecorder {
   recordReviewUsage(input: RecordReviewUsageInput): Promise<void>;
+}
+
+export interface RecordReviewFindingsInput {
+  readonly reviewId: string;
+  readonly installationId: number;
+  readonly repositoryId: number;
+  readonly findings: readonly EnrichedFinding[];
+  readonly recordedAt: string;
+}
+
+export interface ReviewFindingsRecorder {
+  recordReviewFindings(input: RecordReviewFindingsInput): Promise<void>;
 }
 
 export interface UniquePrTracker {
@@ -47,6 +64,7 @@ export interface DynamoDbOperationalStoreOptions {
   readonly tableName: string;
   readonly maxReviewsPerInstallationPerHour: number;
   readonly maxWeeklyBudgetUsd: number;
+  readonly maxInstallationWeeklyBudgetUsd?: number | undefined;
 }
 
 function formatUtcHourBucket(epochMs: number): string {
@@ -80,18 +98,24 @@ export class DynamoDbOperationalStore
     FairnessLimiterPort,
     BudgetTrackerPort,
     ReviewUsageRecorder,
+    ReviewFindingsRecorder,
     UniquePrTracker
 {
   private readonly docClient: DynamoDocumentClientLike;
   private readonly tableName: string;
   private readonly maxPerHour: number;
   private readonly maxWeeklyBudgetUsd: number;
+  private readonly maxInstallationWeeklyBudgetUsd: number;
 
   constructor(options: DynamoDbOperationalStoreOptions) {
     this.docClient = options.docClient;
     this.tableName = options.tableName;
     this.maxPerHour = Math.max(1, options.maxReviewsPerInstallationPerHour);
     this.maxWeeklyBudgetUsd = Math.max(0, options.maxWeeklyBudgetUsd);
+    this.maxInstallationWeeklyBudgetUsd = Math.max(
+      0,
+      options.maxInstallationWeeklyBudgetUsd ?? DEFAULT_MAX_INSTALLATION_WEEKLY_BUDGET_USD,
+    );
   }
 
   async getRepositoryConfig(
@@ -204,7 +228,11 @@ export class DynamoDbOperationalStore
     }
   }
 
-  async recordCost(costUsd: number, nowMs: number = Date.now()): Promise<void> {
+  async recordCost(
+    costUsd: number,
+    nowMs: number = Date.now(),
+    installationId?: number,
+  ): Promise<void> {
     if (!Number.isFinite(costUsd) || costUsd <= 0) {
       return;
     }
@@ -229,13 +257,39 @@ export class DynamoDbOperationalStore
         },
       }),
     );
+
+    if (installationId !== undefined) {
+      await this.docClient.send(
+        new UpdateCommand({
+          TableName: this.tableName,
+          Key: { pk: `budget#installation#${String(installationId)}`, sk: `DAY#${day}` },
+          UpdateExpression:
+            'SET entityType = if_not_exists(entityType, :et), installationId = if_not_exists(installationId, :iid), gsi2pk = if_not_exists(gsi2pk, :gsi2pk), gsi2sk = if_not_exists(gsi2sk, :gsi2sk), #ttl = if_not_exists(#ttl, :ttl) ADD spendMicroUsd :delta',
+          ExpressionAttributeNames: {
+            '#ttl': 'ttl',
+          },
+          ExpressionAttributeValues: {
+            ':et': 'INSTALLATION_BUDGET_BUCKET',
+            ':iid': installationId,
+            ':gsi2pk': buildInstallationItemsGsiKey(installationId),
+            ':gsi2sk': `BUDGET#DAY#${day}`,
+            ':ttl': ttl,
+            ':delta': deltaMicroUsd,
+          },
+        }),
+      );
+    }
   }
 
-  async getRollingSpendUsd(nowMs: number = Date.now()): Promise<number> {
+  async getRollingSpendUsd(nowMs: number = Date.now(), installationId?: number): Promise<number> {
+    const pk =
+      installationId !== undefined
+        ? `budget#installation#${String(installationId)}`
+        : 'budget#global';
     let pendingKeys: Array<{ pk: string; sk: string }> = [];
     for (let i = 0; i < 7; i += 1) {
       const day = formatUtcDayBucket(nowMs - i * DAY_SECONDS * 1000);
-      pendingKeys.push({ pk: 'budget#global', sk: `DAY#${day}` });
+      pendingKeys.push({ pk, sk: `DAY#${day}` });
     }
 
     const backoffsMs = [50, 150, 300];
@@ -279,8 +333,62 @@ export class DynamoDbOperationalStore
     return Number((totalMicroUsd / MICRO_USD_SCALE).toFixed(8));
   }
 
-  async isBudgetExceeded(nowMs: number = Date.now()): Promise<boolean> {
-    return (await this.getRollingSpendUsd(nowMs)) >= this.maxWeeklyBudgetUsd;
+  async isBudgetExceeded(nowMs: number = Date.now(), installationId?: number): Promise<boolean> {
+    if ((await this.getRollingSpendUsd(nowMs)) >= this.maxWeeklyBudgetUsd) {
+      return true;
+    }
+    if (installationId !== undefined) {
+      return (
+        (await this.getRollingSpendUsd(nowMs, installationId)) >=
+        this.maxInstallationWeeklyBudgetUsd
+      );
+    }
+    return false;
+  }
+
+  async recordReviewFindings(input: RecordReviewFindingsInput): Promise<void> {
+    if (input.findings.length === 0) {
+      return;
+    }
+
+    const recordedMs = Date.parse(input.recordedAt);
+    const ttl =
+      (Number.isFinite(recordedMs)
+        ? Math.floor(recordedMs / 1000)
+        : Math.floor(Date.now() / 1000)) +
+      90 * DAY_SECONDS;
+    const gsi2pk = buildInstallationItemsGsiKey(input.installationId);
+
+    for (const finding of input.findings) {
+      await this.docClient.send(
+        new PutCommand({
+          TableName: this.tableName,
+          Item: {
+            pk: input.reviewId,
+            sk: buildFindingSortKey(finding.finding_id),
+            entityType: 'REVIEW_FINDING',
+            reviewId: input.reviewId,
+            installationId: input.installationId,
+            repositoryId: input.repositoryId,
+            findingId: finding.finding_id,
+            path: finding.path,
+            lineStart: finding.line_start,
+            lineEnd: finding.line_end,
+            side: finding.side,
+            severity: finding.severity,
+            confidence: finding.confidence,
+            category: finding.category,
+            cweId: finding.cwe_id,
+            placement: finding.placement,
+            source: [...finding.source],
+            recordedAt: input.recordedAt,
+            ttl,
+            gsi2pk,
+            gsi2sk: `FINDING#${input.reviewId}#${finding.finding_id}`,
+          },
+        }),
+      );
+    }
   }
 
   async recordReviewUsage(input: RecordReviewUsageInput): Promise<void> {
@@ -310,6 +418,7 @@ export class DynamoDbOperationalStore
           estimatedCostUsd: input.usage.estimatedCostUsd,
           durationMs: input.usage.durationMs,
           repairAttempts: input.usage.repairAttempts,
+          modelCalls: input.usage.modelCalls ?? 1,
           recordedAt: input.recordedAt,
           ttl,
           gsi2pk: buildInstallationItemsGsiKey(input.installationId),

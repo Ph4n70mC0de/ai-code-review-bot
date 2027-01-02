@@ -13,7 +13,9 @@ describe('operational controls, kill switches, fairness, and budget tracker', ()
       inlinePublicationEnabled: true,
       maxCostPerReviewUsd: 0.05,
       maxWeeklyBudgetUsd: 150,
+      maxInstallationWeeklyBudgetUsd: 25,
       maxReviewsPerInstallationPerHour: 30,
+      maxModelCallsPerReview: 3,
     });
 
     const disabled = loadOperationalControls({
@@ -21,14 +23,18 @@ describe('operational controls, kill switches, fairness, and budget tracker', ()
       ENABLE_INLINE_PUBLICATION: '0',
       MAX_COST_PER_REVIEW_USD: '0.02',
       MAX_WEEKLY_BUDGET_USD: '75',
+      MAX_INSTALLATION_WEEKLY_BUDGET_USD: '12.5',
       MAX_REVIEWS_PER_INSTALLATION_PER_HOUR: '12',
+      MAX_MODEL_CALLS_PER_REVIEW: '5',
     });
 
     expect(disabled.aiAnalysisEnabled).toBe(false);
     expect(disabled.inlinePublicationEnabled).toBe(false);
     expect(disabled.maxCostPerReviewUsd).toBe(0.02);
     expect(disabled.maxWeeklyBudgetUsd).toBe(75);
+    expect(disabled.maxInstallationWeeklyBudgetUsd).toBe(12.5);
     expect(disabled.maxReviewsPerInstallationPerHour).toBe(12);
+    expect(disabled.maxModelCallsPerReview).toBe(5);
 
     expect(() =>
       loadOperationalControls({

@@ -8,7 +8,9 @@ export interface OperationalControlsConfig {
   readonly inlinePublicationEnabled: boolean;
   readonly maxCostPerReviewUsd: number;
   readonly maxWeeklyBudgetUsd: number;
+  readonly maxInstallationWeeklyBudgetUsd: number;
   readonly maxReviewsPerInstallationPerHour: number;
+  readonly maxModelCallsPerReview: number;
 }
 
 function parseBooleanFlag(raw: string | undefined, defaultValue: boolean, name: string): boolean {
@@ -28,7 +30,9 @@ function parseBooleanFlag(raw: string | undefined, defaultValue: boolean, name: 
 const OperationalNumbersSchema = z.object({
   maxCostPerReviewUsd: z.coerce.number().positive().max(10).default(0.05),
   maxWeeklyBudgetUsd: z.coerce.number().positive().max(100_000).default(150),
+  maxInstallationWeeklyBudgetUsd: z.coerce.number().positive().max(100_000).default(25),
   maxReviewsPerInstallationPerHour: z.coerce.number().int().min(1).max(10_000).default(30),
+  maxModelCallsPerReview: z.coerce.number().int().min(1).max(10).default(3),
 });
 
 /**
@@ -40,7 +44,9 @@ export function loadOperationalControls(
   const numbers = OperationalNumbersSchema.parse({
     maxCostPerReviewUsd: env['MAX_COST_PER_REVIEW_USD'] || undefined,
     maxWeeklyBudgetUsd: env['MAX_WEEKLY_BUDGET_USD'] || undefined,
+    maxInstallationWeeklyBudgetUsd: env['MAX_INSTALLATION_WEEKLY_BUDGET_USD'] || undefined,
     maxReviewsPerInstallationPerHour: env['MAX_REVIEWS_PER_INSTALLATION_PER_HOUR'] || undefined,
+    maxModelCallsPerReview: env['MAX_MODEL_CALLS_PER_REVIEW'] || undefined,
   });
 
   return Object.freeze({
@@ -52,7 +58,9 @@ export function loadOperationalControls(
     ),
     maxCostPerReviewUsd: numbers.maxCostPerReviewUsd,
     maxWeeklyBudgetUsd: numbers.maxWeeklyBudgetUsd,
+    maxInstallationWeeklyBudgetUsd: numbers.maxInstallationWeeklyBudgetUsd,
     maxReviewsPerInstallationPerHour: numbers.maxReviewsPerInstallationPerHour,
+    maxModelCallsPerReview: numbers.maxModelCallsPerReview,
   });
 }
 

@@ -25,6 +25,7 @@ interface CloudFormationFunctionResource {
     FunctionName?: string;
     Handler?: string;
     Runtime?: string;
+    TracingConfig?: { Mode?: string };
     Role?: { 'Fn::GetAtt'?: [string, string] };
     Environment?: {
       Variables?: Record<string, unknown>;
@@ -245,6 +246,7 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
 
     for (const fn of Object.values(functions)) {
       expect(fn.Properties?.Runtime).toBe('nodejs22.x');
+      expect(fn.Properties?.TracingConfig).toEqual({ Mode: 'Active' });
       const envSerialized = JSON.stringify(fn.Properties?.Environment?.Variables ?? {});
       expect(envSerialized).not.toContain('BEGIN RSA PRIVATE KEY');
       expect(envSerialized).not.toContain('sk-');
@@ -417,6 +419,27 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
     expect(serialized).toContain('ReviewCompletionRate');
     expect(serialized).toContain('FILL(completed, 0)');
     expect(serialized).toContain('UninstallCleanup');
+    expect(serialized).toContain('OutboxOldestAgeSeconds');
+  });
+
+  it('adds email SNS subscription only when alertEmail is configured', () => {
+    const withoutEmail = synthesizeStack();
+    withoutEmail.resourceCountIs('AWS::SNS::Subscription', 0);
+
+    const app = new App();
+    const stack = new AiCodeReviewBotStack(app, 'TestAlertsEmailStack', {
+      config: {
+        ...getEnvironmentConfig('staging'),
+        alertEmail: 'ops@example.com',
+      },
+      lambdaCode: lambda.Code.fromInline('exports.handler = async () => ({ statusCode: 200 });'),
+    });
+    const withEmail = Template.fromStack(stack);
+    withEmail.resourceCountIs('AWS::SNS::Subscription', 1);
+    withEmail.hasResourceProperties('AWS::SNS::Subscription', {
+      Protocol: 'email',
+      Endpoint: 'ops@example.com',
+    });
   });
 
   it('retains tables and enables PITR in staging and production stacks', () => {
@@ -451,6 +474,8 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
     expect(serialized).toContain('Throttles');
     expect(serialized).toContain('Duration');
     expect(serialized).toContain('p95');
+    expect(serialized).toContain('GitHubPermissionDenied');
+    expect(serialized).toContain('GitHubValidationRejected422');
     template.hasOutput('OperationalDashboardName', Match.anyValue());
   });
 });

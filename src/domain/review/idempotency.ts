@@ -59,6 +59,13 @@ export function buildPublicationKey(reviewIdentity: string, publicationVersion: 
 }
 
 /**
+ * Review finding sort key: `FINDING#{finding_id}`
+ */
+export function buildFindingSortKey(findingId: string): string {
+  return `FINDING#${assertNonEmptyString(findingId, 'findingId')}`;
+}
+
+/**
  * Installation record key: `installation#{installation_id}`
  */
 export function buildInstallationKey(installationId: number): string {

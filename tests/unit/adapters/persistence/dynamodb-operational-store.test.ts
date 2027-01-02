@@ -189,4 +189,139 @@ describe('DynamoDbOperationalStore', () => {
       }),
     ).toBe(false);
   });
+
+  it('persists metadata-only ReviewFinding records with GSI2 installation scoping and no source snippets', async () => {
+    const send = vi.fn().mockResolvedValue({});
+    const store = new DynamoDbOperationalStore({
+      docClient: { send },
+      tableName,
+      maxReviewsPerInstallationPerHour: 30,
+      maxWeeklyBudgetUsd: 150,
+    });
+
+    await store.recordReviewFindings({
+      reviewId: 'review#10#20#1#sha#1.0.0',
+      installationId: 10,
+      repositoryId: 20,
+      recordedAt: '2026-12-22T12:00:00.000Z',
+      findings: [
+        {
+          schema_version: '1.0',
+          finding_id: 'finding-123',
+          category: 'security',
+          severity: 'high',
+          confidence: 0.92,
+          title: 'SQL injection risk',
+          path: 'src/db.ts',
+          line_start: 10,
+          line_end: 12,
+          side: 'RIGHT',
+          evidence: 'SECRET_SNIPPET_MUST_NOT_BE_STORED',
+          problem: 'Raw interpolation',
+          impact: 'Data leak',
+          recommendation: 'Parameterize query',
+          code_example: 'db.query("SELECT $1", [id])',
+          cwe_id: 'CWE-89',
+          owasp_reference: 'A03:2021',
+          resource_ids: ['sql-injection-prevention'],
+          source: ['ai', 'static-analysis'],
+          requires_human_confirmation: true,
+          inlineEligible: true,
+          language: 'typescript',
+          resources: [],
+          placement: 'inline',
+        },
+      ],
+    });
+
+    const cmd = send.mock.calls[0]?.[0] as PutCommand;
+    expect(cmd).toBeInstanceOf(PutCommand);
+    expect(cmd.input.Item).toMatchObject({
+      pk: 'review#10#20#1#sha#1.0.0',
+      sk: 'FINDING#finding-123',
+      entityType: 'REVIEW_FINDING',
+      reviewId: 'review#10#20#1#sha#1.0.0',
+      installationId: 10,
+      repositoryId: 20,
+      findingId: 'finding-123',
+      path: 'src/db.ts',
+      lineStart: 10,
+      lineEnd: 12,
+      side: 'RIGHT',
+      severity: 'high',
+      confidence: 0.92,
+      category: 'security',
+      cweId: 'CWE-89',
+      placement: 'inline',
+      source: ['ai', 'static-analysis'],
+      gsi2pk: 'install-items#10',
+      gsi2sk: 'FINDING#review#10#20#1#sha#1.0.0#finding-123',
+    });
+    expect(cmd.input.Item?.['evidence']).toBeUndefined();
+    expect(cmd.input.Item?.['code_example']).toBeUndefined();
+    expect(typeof cmd.input.Item?.['ttl']).toBe('number');
+  });
+
+  it('persists modelCalls on ReviewUsage and enforces per-installation weekly USD budget via BatchGet', async () => {
+    const send = vi
+      .fn()
+      // recordReviewUsage PutCommand
+      .mockResolvedValueOnce({})
+      // recordCost(0.3, nowMs, 42) -> global + installation UpdateCommands
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({})
+      // getRollingSpendUsd(nowMs, 42)
+      .mockResolvedValueOnce({
+        Responses: { [tableName]: [{ spendMicroUsd: 2_600_000 }] },
+      })
+      // isBudgetExceeded(nowMs, 42) -> global check (under 150) + installation check (over 2.5)
+      .mockResolvedValueOnce({
+        Responses: { [tableName]: [{ spendMicroUsd: 5_000_000 }] },
+      })
+      .mockResolvedValueOnce({
+        Responses: { [tableName]: [{ spendMicroUsd: 2_600_000 }] },
+      });
+
+    const store = new DynamoDbOperationalStore({
+      docClient: { send },
+      tableName,
+      maxReviewsPerInstallationPerHour: 30,
+      maxWeeklyBudgetUsd: 150,
+      maxInstallationWeeklyBudgetUsd: 2.5,
+    });
+
+    await store.recordReviewUsage({
+      reviewId: 'review#42#99#1#sha#1.0.0',
+      installationId: 42,
+      repositoryId: 99,
+      recordedAt: '2026-12-22T12:00:00.000Z',
+      usage: {
+        provider: 'openai',
+        model: 'gpt-4.1-mini',
+        promptVersion: '1.0.0',
+        inputTokens: 1000,
+        outputTokens: 200,
+        totalTokens: 1200,
+        estimatedCostUsd: 0.00072,
+        durationMs: 450,
+        repairAttempts: 0,
+        modelCalls: 2,
+      },
+    });
+    const usageCmd = send.mock.calls[0]?.[0] as PutCommand;
+    expect(usageCmd.input.Item?.['modelCalls']).toBe(2);
+
+    const nowMs = Date.parse('2026-12-22T12:00:00.000Z');
+    await store.recordCost(0.3, nowMs, 42);
+    const installBudgetCmd = send.mock.calls[2]?.[0] as UpdateCommand;
+    expect(installBudgetCmd).toBeInstanceOf(UpdateCommand);
+    expect(installBudgetCmd.input.Key).toEqual({
+      pk: 'budget#installation#42',
+      sk: 'DAY#2026-12-22',
+    });
+
+    expect(await store.getRollingSpendUsd(nowMs, 42)).toBe(2.6);
+    expect(send.mock.calls[3]?.[0]).toBeInstanceOf(BatchGetCommand);
+    expect(await store.isBudgetExceeded(nowMs, 42)).toBe(true);
+  });
 });

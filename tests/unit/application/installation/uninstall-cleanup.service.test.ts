@@ -252,4 +252,37 @@ describe('UninstallCleanupService', () => {
     expect(ttlUpdates[0]).toMatchObject({ pk: 'installation#101', sk: 'METADATA' });
     expect(result.planned.recordsToSetTtl).toBe(0);
   });
+
+  it('applies bounded retention TTL to REVIEW_FINDING and INSTALLATION_BUDGET_BUCKET items', async () => {
+    const { repository, ttlUpdates } = createFakeCleanupRepo({
+      status: 'deleted',
+      items: [
+        {
+          pk: 'review#101#202#1#sha#1.0.0',
+          sk: 'FINDING#f1',
+          entityType: 'REVIEW_FINDING',
+        },
+        {
+          pk: 'budget#installation#101',
+          sk: 'DAY#2026-12-16',
+          entityType: 'INSTALLATION_BUDGET_BUCKET',
+        },
+      ],
+    });
+
+    const service = new UninstallCleanupService({ repository, logger, now: fixedNow });
+    const result = await service.cleanupInstallation({
+      installationId: 101,
+      trigger: 'webhook_uninstall',
+      initiatedBy: 'github-stream',
+      reason: 'installation_deleted',
+      auditRetentionDays: 30,
+      dryRun: false,
+      confirmed: true,
+    });
+
+    expect(result.planned.recordsToSetTtl).toBe(2);
+    expect(result.applied.recordsTtlUpdated).toBe(2);
+    expect(ttlUpdates.map((u) => u.sk)).toEqual(['FINDING#f1', 'DAY#2026-12-16']);
+  });
 });

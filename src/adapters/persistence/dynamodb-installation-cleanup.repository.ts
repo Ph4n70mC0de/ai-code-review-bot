@@ -39,9 +39,11 @@ function isInstallationEntityType(value: unknown): value is InstallationItemEnti
     value === 'REPOSITORY_INSTALLATION' ||
     value === 'REPOSITORY_CONFIG' ||
     value === 'REVIEW_JOB' ||
+    value === 'REVIEW_FINDING' ||
     value === 'OUTBOX' ||
     value === 'PUBLICATION' ||
     value === 'REVIEW_USAGE' ||
+    value === 'INSTALLATION_BUDGET_BUCKET' ||
     value === 'UNIQUE_PR_WEEK'
   );
 }

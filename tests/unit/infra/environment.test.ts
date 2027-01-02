@@ -14,6 +14,7 @@ describe('infra environment configuration', () => {
     expect(dev.envName).toBe('development');
     expect(dev.removalPolicy).toBe('destroy');
     expect(dev.pointInTimeRecovery).toBe(false);
+    expect(dev.enableArtifactsBucket).toBe(false);
     expect(dev.sqsVisibilityTimeoutSeconds).toBeGreaterThanOrEqual(
       dev.workerLambdaTimeoutSeconds * 6,
     );
@@ -21,6 +22,7 @@ describe('infra environment configuration', () => {
     expect(staging.envName).toBe('staging');
     expect(staging.removalPolicy).toBe('retain');
     expect(staging.pointInTimeRecovery).toBe(true);
+    expect(staging.enableArtifactsBucket).toBe(false);
     expect(staging.sqsVisibilityTimeoutSeconds).toBeGreaterThanOrEqual(
       staging.workerLambdaTimeoutSeconds * 6,
     );
@@ -28,6 +30,7 @@ describe('infra environment configuration', () => {
     expect(prod.envName).toBe('production');
     expect(prod.removalPolicy).toBe('retain');
     expect(prod.pointInTimeRecovery).toBe(true);
+    expect(prod.enableArtifactsBucket).toBe(false);
     expect(prod.workerMaxConcurrency).toBeGreaterThanOrEqual(staging.workerMaxConcurrency);
     expect(prod.sqsVisibilityTimeoutSeconds).toBeGreaterThanOrEqual(
       prod.workerLambdaTimeoutSeconds * 6,

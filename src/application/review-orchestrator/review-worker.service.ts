@@ -5,6 +5,7 @@ import { classifyWorkerFailure } from '../../domain/policies/retry-policy.js';
 import { ACTIVE_PROCESSING_STATES, isTerminalJobState } from '../../domain/review/state-machine.js';
 import type { ReviewJobState } from '../../domain/review/types.js';
 import { ReviewQueueMessageSchema } from '../../schemas/webhook.schema.js';
+import { isAppError } from '../../shared/errors.js';
 import type { Logger } from '../../shared/logger.js';
 import type { MetricsEmitter } from '../../shared/metrics.js';
 import type { BatchResponse } from '../webhook/outbox-dispatcher.service.js';
@@ -778,6 +779,14 @@ export class ReviewWorkerService {
 
       if (decision.errorCode === 'GITHUB_RATE_LIMITED') {
         this.metrics?.increment('GitHubRateLimited');
+      } else if (decision.errorCode === 'GITHUB_PERMISSION_DENIED') {
+        this.metrics?.increment('GitHubPermissionDenied');
+      } else if (
+        decision.errorCode === 'PUBLICATION_FAILED' &&
+        isAppError(error) &&
+        error.statusCode === 422
+      ) {
+        this.metrics?.increment('GitHubValidationRejected422');
       } else if (decision.errorCode === 'AI_PROVIDER_RATE_LIMITED') {
         this.metrics?.increment('AiProviderRateLimited');
       } else if (

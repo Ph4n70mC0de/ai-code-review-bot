@@ -101,6 +101,7 @@ export function buildProductionReviewPipeline(params: {
   const aiReviewService = new AiReviewService({
     staticAnalyzer,
     reviewProvider,
+    defaultMaxModelCalls: controls.maxModelCallsPerReview,
     maxEstimatedCostUsd: controls.maxCostPerReviewUsd,
     aiAnalysisEnabled: controls.aiAnalysisEnabled,
     budgetTracker:
@@ -122,6 +123,7 @@ export function buildProductionReviewPipeline(params: {
     githubClient,
     inlinePublicationEnabled: controls.inlinePublicationEnabled,
     logger: params.logger,
+    metrics,
   });
 
   return new DefaultReviewPipeline({
@@ -130,10 +132,12 @@ export function buildProductionReviewPipeline(params: {
     aiReviewService,
     findingValidationService,
     publisher,
+    emitInProgressCheckRun: env['ENABLE_IN_PROGRESS_CHECK_RUN'] !== 'false',
     ...(params.operationalStore !== undefined
       ? {
           repositoryConfigProvider: params.operationalStore,
           usageRecorder: params.operationalStore,
+          findingsRecorder: params.operationalStore,
         }
       : {}),
   });
@@ -177,6 +181,7 @@ function getDefaultHandler(): (event: SqsBatchEvent) => Promise<BatchResponse> {
     tableName,
     maxReviewsPerInstallationPerHour: controls.maxReviewsPerInstallationPerHour,
     maxWeeklyBudgetUsd: controls.maxWeeklyBudgetUsd,
+    maxInstallationWeeklyBudgetUsd: controls.maxInstallationWeeklyBudgetUsd,
   });
   const queueUrl = process.env['REVIEW_QUEUE_URL']?.trim();
   const visibilityAdapter =

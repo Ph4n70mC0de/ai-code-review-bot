@@ -15,6 +15,7 @@ import * as logs from 'aws-cdk-lib/aws-logs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as sns from 'aws-cdk-lib/aws-sns';
+import * as snsSubscriptions from 'aws-cdk-lib/aws-sns-subscriptions';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import { type Construct } from 'constructs';
 import { type EnvironmentConfig, validateEnvironmentConfig } from '../config/environment.js';
@@ -248,6 +249,7 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       code: resolveLambdaCode('webhook'),
       role: webhookRole,
       logGroup: webhookLogGroup,
+      tracing: lambda.Tracing.ACTIVE,
       timeout: cdk.Duration.seconds(config.webhookLambdaTimeoutSeconds),
       memorySize: 256,
       environment: {
@@ -291,6 +293,7 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       code: resolveLambdaCode('outbox-dispatcher'),
       role: outboxDispatcherRole,
       logGroup: outboxDispatcherLogGroup,
+      tracing: lambda.Tracing.ACTIVE,
       timeout: cdk.Duration.seconds(config.outboxDispatcherTimeoutSeconds),
       memorySize: 256,
       environment: {
@@ -362,6 +365,7 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       code: resolveLambdaCode('outbox-reconciler'),
       role: outboxReconcilerRole,
       logGroup: outboxReconcilerLogGroup,
+      tracing: lambda.Tracing.ACTIVE,
       timeout: cdk.Duration.seconds(config.outboxReconcilerTimeoutSeconds),
       memorySize: 256,
       environment: {
@@ -437,9 +441,12 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       OPENAI_MODEL: config.openaiModel,
       ENABLE_AI_ANALYSIS: 'true',
       ENABLE_INLINE_PUBLICATION: 'true',
+      ENABLE_IN_PROGRESS_CHECK_RUN: 'true',
       MAX_COST_PER_REVIEW_USD: '0.05',
       MAX_WEEKLY_BUDGET_USD: '150',
+      MAX_INSTALLATION_WEEKLY_BUDGET_USD: '25',
       MAX_REVIEWS_PER_INSTALLATION_PER_HOUR: '30',
+      MAX_MODEL_CALLS_PER_REVIEW: '3',
     };
     if (this.artifactsBucket) {
       workerEnvironment['ARTIFACTS_BUCKET_NAME'] = this.artifactsBucket.bucketName;
@@ -451,6 +458,7 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       code: resolveLambdaCode('review-worker'),
       role: reviewWorkerRole,
       logGroup: reviewWorkerLogGroup,
+      tracing: lambda.Tracing.ACTIVE,
       timeout: cdk.Duration.seconds(config.workerLambdaTimeoutSeconds),
       memorySize: 1024,
       environment: workerEnvironment,
@@ -508,6 +516,7 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       code: resolveLambdaCode('uninstall-cleanup'),
       role: uninstallCleanupRole,
       logGroup: uninstallCleanupLogGroup,
+      tracing: lambda.Tracing.ACTIVE,
       timeout: cdk.Duration.seconds(60),
       memorySize: 256,
       environment: {
@@ -578,6 +587,9 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       displayName: `AI Code Review Bot (${config.envName}) Alerts`,
       masterKey: encryptionKey,
     });
+    if (config.alertEmail) {
+      this.alertsTopic.addSubscription(new snsSubscriptions.EmailSubscription(config.alertEmail));
+    }
     const snsAlarmAction = new cloudwatchActions.SnsAction(this.alertsTopic);
 
     const alarms: cloudwatch.Alarm[] = [];
@@ -714,6 +726,13 @@ export class AiCodeReviewBotStack extends cdk.Stack {
         evaluationPeriods: 1,
         treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
         alarmDescription: 'Outbox reconciler dead-lettered a poison item after max attempts',
+      }),
+      new cloudwatch.Alarm(this, 'OutboxPendingAgeAlarm', {
+        metric: appMetric('OutboxOldestAgeSeconds', 'Maximum', 5),
+        threshold: 300,
+        evaluationPeriods: 1,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription: 'Oldest pending outbox item exceeded 5-minute dispatch SLA',
       }),
       new cloudwatch.Alarm(this, 'PerReviewCostAlarm', {
         metric: appMetric('AiEstimatedCostUsd', 'Maximum', 15),
@@ -942,6 +961,8 @@ export class AiCodeReviewBotStack extends cdk.Stack {
           appMetric('AiProviderError', 'Sum', 5),
           appMetric('AiProviderRateLimited', 'Sum', 5),
           appMetric('GitHubRateLimited', 'Sum', 5),
+          appMetric('GitHubPermissionDenied', 'Sum', 5),
+          appMetric('GitHubValidationRejected422', 'Sum', 5),
           appMetric('OutboxDeadLettered', 'Sum', 5),
         ],
         right: [

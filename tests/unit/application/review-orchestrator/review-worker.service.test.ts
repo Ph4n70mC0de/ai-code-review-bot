@@ -346,10 +346,12 @@ describe('ReviewWorkerService', () => {
         }),
     });
 
+    const metricsIncrement = vi.fn();
     const worker = new ReviewWorkerService({
       repository,
       pipeline,
       maxAttempts: 5,
+      metrics: { emit: vi.fn(), increment: metricsIncrement },
       logger: createLogger({ level: 'error', sink: () => undefined }),
     });
 
@@ -379,5 +381,6 @@ describe('ReviewWorkerService', () => {
     expect(jobs.get('review#retry')?.status).toBe('FAILED_RETRYABLE');
     expect(jobs.get('review#perm')?.status).toBe('FAILED_PERMANENT');
     expect(jobs.get('review#exhausted')?.status).toBe('FAILED_PERMANENT');
+    expect(metricsIncrement).toHaveBeenCalledWith('GitHubPermissionDenied');
   });
 });

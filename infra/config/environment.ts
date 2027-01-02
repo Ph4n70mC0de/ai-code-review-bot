@@ -23,6 +23,7 @@ export interface EnvironmentConfig {
   readonly apiThrottleRateLimit: number;
   readonly apiThrottleBurstLimit: number;
   readonly openaiModel: string;
+  readonly alertEmail?: string | undefined;
 }
 
 const EnvironmentConfigSchema = z
@@ -46,6 +47,7 @@ const EnvironmentConfigSchema = z
     apiThrottleRateLimit: z.number().int().min(1),
     apiThrottleBurstLimit: z.number().int().min(1),
     openaiModel: z.string().trim().min(1),
+    alertEmail: z.email().optional(),
   })
   .superRefine((cfg, ctx) => {
     const minimumVisibilityTimeout = cfg.workerLambdaTimeoutSeconds * 6;
@@ -72,7 +74,7 @@ const ENVIRONMENT_PRESETS: Readonly<Record<DeployEnvironmentName, EnvironmentCon
     workerMaxConcurrency: 5,
     outboxReconcileScheduleMinutes: 5,
     logRetentionDays: 14,
-    enableArtifactsBucket: true,
+    enableArtifactsBucket: false,
     queueAgeAlarmSeconds: 300,
     removalPolicy: 'destroy',
     pointInTimeRecovery: false,
@@ -93,7 +95,7 @@ const ENVIRONMENT_PRESETS: Readonly<Record<DeployEnvironmentName, EnvironmentCon
     workerMaxConcurrency: 10,
     outboxReconcileScheduleMinutes: 5,
     logRetentionDays: 30,
-    enableArtifactsBucket: true,
+    enableArtifactsBucket: false,
     queueAgeAlarmSeconds: 300,
     removalPolicy: 'retain',
     pointInTimeRecovery: true,
@@ -114,7 +116,7 @@ const ENVIRONMENT_PRESETS: Readonly<Record<DeployEnvironmentName, EnvironmentCon
     workerMaxConcurrency: 20,
     outboxReconcileScheduleMinutes: 5,
     logRetentionDays: 90,
-    enableArtifactsBucket: true,
+    enableArtifactsBucket: false,
     queueAgeAlarmSeconds: 300,
     removalPolicy: 'retain',
     pointInTimeRecovery: true,

@@ -281,4 +281,169 @@ describe('AiReviewService', () => {
       expect(caught.retryAfterSeconds).toBe(25);
     }
   });
+
+  it('splits overflow files across multiple chunks and completes when all files fit within maxModelCalls', async () => {
+    const staticAnalyzer: StaticAnalyzer = {
+      scan: vi.fn().mockResolvedValue({
+        status: 'completed',
+        findings: [],
+        reports: [{ engine: 'builtin', status: 'completed', durationMs: 2, findingsCount: 0 }],
+      }),
+    };
+
+    const fileA = makePreparedFile('src/a.ts', `const a = "${'x'.repeat(2400)}";`);
+    const fileB = makePreparedFile('src/b.ts', `const b = "${'y'.repeat(2400)}";`);
+    const findingA = makeFinding({
+      finding_id: 'aaaaaaaaaaaaaaaaaaaaaaaa',
+      path: 'src/a.ts',
+      source: ['ai'],
+    });
+    const findingB = makeFinding({
+      finding_id: 'bbbbbbbbbbbbbbbbbbbbbbbb',
+      path: 'src/b.ts',
+      source: ['ai'],
+    });
+
+    const analyzeMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        summary: 'Chunk 1 findings.',
+        abstained: false,
+        abstentionReason: null,
+        findings: [findingA],
+        usage: {
+          provider: 'openai',
+          model: 'gpt-4.1-mini',
+          promptVersion: '1.0.0',
+          inputTokens: 900,
+          outputTokens: 100,
+          totalTokens: 1000,
+          estimatedCostUsd: 0.00052,
+          durationMs: 120,
+          repairAttempts: 0,
+        },
+      })
+      .mockResolvedValueOnce({
+        summary: 'Chunk 2 findings.',
+        abstained: false,
+        abstentionReason: null,
+        findings: [findingB],
+        usage: {
+          provider: 'openai',
+          model: 'gpt-4.1-mini',
+          promptVersion: '1.0.0',
+          inputTokens: 850,
+          outputTokens: 90,
+          totalTokens: 940,
+          estimatedCostUsd: 0.000484,
+          durationMs: 110,
+          repairAttempts: 1,
+        },
+      });
+
+    const recordCost = vi.fn();
+    const isBudgetExceeded = vi.fn().mockResolvedValue(false);
+    const service = new AiReviewService({
+      staticAnalyzer,
+      reviewProvider: { providerName: 'openai', analyze: analyzeMock },
+      defaultMaxModelCalls: 3,
+      budgetTracker: {
+        recordCost,
+        getRollingSpendUsd: vi.fn().mockResolvedValue(0),
+        isBudgetExceeded,
+      },
+    });
+
+    const result = await service.execute({
+      reviewId: 'rev-chunk-1',
+      correlationId: 'corr-chunk-1',
+      context: makeContext([fileA, fileB]),
+      maxInputTokens: 1450,
+    });
+
+    expect(analyzeMock).toHaveBeenCalledTimes(2);
+    expect(result.status).toBe('completed');
+    expect(result.aiStatus).toBe('completed');
+    expect(result.truncatedFilePaths).toEqual([]);
+    expect(result.partialReasons).not.toContain('prompt_context_truncated');
+    expect(result.aiFindings).toHaveLength(2);
+    expect(result.usage?.modelCalls).toBe(2);
+    expect(result.usage?.inputTokens).toBe(1750);
+    expect(result.usage?.outputTokens).toBe(190);
+    expect(result.usage?.totalTokens).toBe(1940);
+    expect(result.usage?.repairAttempts).toBe(1);
+    expect(isBudgetExceeded).toHaveBeenCalledWith(undefined, 10);
+    expect(recordCost).toHaveBeenCalledWith(0.00052, undefined, 10);
+    expect(recordCost).toHaveBeenCalledWith(0.000484, undefined, 10);
+  });
+
+  it('stops chunking at maxModelCalls and reports remaining unanalyzed files as partial', async () => {
+    const staticAnalyzer: StaticAnalyzer = {
+      scan: vi.fn().mockResolvedValue({
+        status: 'completed',
+        findings: [],
+        reports: [{ engine: 'builtin', status: 'completed', durationMs: 2, findingsCount: 0 }],
+      }),
+    };
+
+    const fileA = makePreparedFile('src/a.ts', `const a = "${'x'.repeat(2400)}";`);
+    const fileB = makePreparedFile('src/b.ts', `const b = "${'y'.repeat(2400)}";`);
+    const fileC = makePreparedFile('src/c.ts', `const c = "${'z'.repeat(2400)}";`);
+
+    const analyzeMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        summary: 'Chunk 1.',
+        abstained: false,
+        abstentionReason: null,
+        findings: [],
+        usage: {
+          provider: 'openai',
+          model: 'gpt-4.1-mini',
+          promptVersion: '1.0.0',
+          inputTokens: 900,
+          outputTokens: 50,
+          totalTokens: 950,
+          estimatedCostUsd: 0.00044,
+          durationMs: 100,
+          repairAttempts: 0,
+        },
+      })
+      .mockResolvedValueOnce({
+        summary: 'Chunk 2.',
+        abstained: false,
+        abstentionReason: null,
+        findings: [],
+        usage: {
+          provider: 'openai',
+          model: 'gpt-4.1-mini',
+          promptVersion: '1.0.0',
+          inputTokens: 900,
+          outputTokens: 50,
+          totalTokens: 950,
+          estimatedCostUsd: 0.00044,
+          durationMs: 100,
+          repairAttempts: 0,
+        },
+      });
+
+    const service = new AiReviewService({
+      staticAnalyzer,
+      reviewProvider: { providerName: 'openai', analyze: analyzeMock },
+      defaultMaxModelCalls: 2,
+    });
+
+    const result = await service.execute({
+      reviewId: 'rev-chunk-2',
+      correlationId: 'corr-chunk-2',
+      context: makeContext([fileA, fileB, fileC]),
+      maxInputTokens: 1450,
+    });
+
+    expect(analyzeMock).toHaveBeenCalledTimes(2);
+    expect(result.status).toBe('partial');
+    expect(result.partialReasons).toContain('prompt_context_truncated');
+    expect(result.truncatedFilePaths).toEqual(['src/c.ts']);
+    expect(result.usage?.modelCalls).toBe(2);
+  });
 });

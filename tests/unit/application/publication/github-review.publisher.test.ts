@@ -218,8 +218,10 @@ describe('GitHubReviewPublisher', () => {
       createOrUpdateCheckRun,
       createPullRequestReview,
     });
+    const metricsIncrement = vi.fn();
     const publisher = new GitHubReviewPublisher({
       githubClient,
+      metrics: { emit: vi.fn(), increment: metricsIncrement },
       logger: createLogger({ level: 'error', sink: () => undefined }),
     });
 
@@ -241,6 +243,7 @@ describe('GitHubReviewPublisher', () => {
       inlineCommentsPublished: 0,
       inlineFallbackToSummary: true,
     });
+    expect(metricsIncrement).toHaveBeenCalledWith('GitHubValidationRejected422');
     expect(createOrUpdateCheckRun).toHaveBeenCalledTimes(2);
     expect(createOrUpdateCheckRun.mock.calls[1]?.[0]).toMatchObject({
       checkRunId: 7001,

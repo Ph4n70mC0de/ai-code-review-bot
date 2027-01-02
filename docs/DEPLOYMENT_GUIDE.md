@@ -96,7 +96,7 @@ Configure these **Repository Permissions**:
 
 | Permission    | Access       | Purpose                                                                 |
 | ------------- | ------------ | ----------------------------------------------------------------------- |
-| Checks        | Read & write | Create and update `AI Code Review Bot` Check Runs                       |
+| Checks        | Read & write | Create and update `AI Code Review` Check Runs                           |
 | Pull requests | Read & write | Read PR metadata/files and post advisory PR review comments             |
 | Contents      | Read-only    | Fetch changed source files and diff patches (`GET /repos/.../contents`) |
 | Metadata      | Read-only    | Mandatory repository metadata access                                    |
@@ -181,7 +181,7 @@ Configure this **Repository variable** under **Settings -> Secrets and variables
 
 ### Automated CD (`.github/workflows/deploy.yml`)
 
-- **Staging:** Pushes to `main` always run the `verify` job (`format:check`, `lint`, `typecheck`, `test`, `release:check`, `build`, `cdk:synth`). `deploy-staging` runs automatically on push only when repository variable `ENABLE_AUTO_DEPLOY_STAGING` is set to `true` (otherwise it skips cleanly on push and can be triggered manually via **Actions -> Deploy -> Run workflow** with `target_env = staging`). When it runs, it deploys `AiCodeReviewBot-staging`, executes `npm run smoke:endpoint`, and runs the live endpoint check (`E2E_LIVE=true npm run test:e2e`).
+- **Staging:** Pushes to `main` always run the `verify` job (`format:check`, `lint`, `typecheck`, `test`, `release:check`, `build`, `cdk:synth`). `deploy-staging` runs automatically on push only when repository variable `ENABLE_AUTO_DEPLOY_STAGING` is set to `true` (otherwise it skips cleanly on push and can be triggered manually via **Actions -> Deploy -> Run workflow** with `target_env = staging`). When it runs, it deploys `AiCodeReviewBot-staging`, executes `npm run smoke:endpoint`, and (when `STAGING_WEBHOOK_SECRET` is set) runs the live endpoint check (`E2E_LIVE=true npm run test:e2e`).
 - **Production:** Trigger manually via **Actions -> Deploy -> Run workflow** with `target_env = production`. Once an authorized reviewer approves the `production` environment gate, the workflow deploys `AiCodeReviewBot-production` and runs `npm run smoke:endpoint`.
 
 ### Manual CDK Deployment
@@ -213,6 +213,18 @@ Key CloudFormation outputs emitted by every stack:
 - `OutboxStreamDlqUrl`
 - `AlertsTopicArn`
 - `OperationalDashboardName`
+
+Optional stack configuration parameters (pass via CDK context `-c` or environment variables):
+
+- `-c alertEmail=<EMAIL>` (or `ALERT_EMAIL`) — attaches an email subscription to `AlertsTopicArn` (no subscription is created when omitted).
+- `enableArtifactsBucket` (in `infra/config/environment.ts`) — defaults to `false` for least-privilege IAM because source and diffs are processed in memory; enable only when oversized artifact persistence is explicitly required.
+- Worker runtime controls configured on `ReviewWorkerFunction`: `ENABLE_IN_PROGRESS_CHECK_RUN` (default `true`), `MAX_MODEL_CALLS_PER_REVIEW` (default `3`), `MAX_COST_PER_REVIEW_USD` (default `0.05`), `MAX_WEEKLY_BUDGET_USD` (default `150`), `MAX_INSTALLATION_WEEKLY_BUDGET_USD` (default `25`), and `MAX_REVIEWS_PER_INSTALLATION_PER_HOUR` (default `30`).
+
+Validate curated learning resource links periodically before releases:
+
+```bash
+npm run ops:validate-catalogue
+```
 
 ---
 

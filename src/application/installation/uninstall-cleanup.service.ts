@@ -147,7 +147,9 @@ export class UninstallCleanupService {
     const recordsToSetTtl = items.filter((item) => {
       if (
         item.entityType === 'PUBLICATION' ||
+        item.entityType === 'REVIEW_FINDING' ||
         item.entityType === 'REVIEW_USAGE' ||
+        item.entityType === 'INSTALLATION_BUDGET_BUCKET' ||
         item.entityType === 'UNIQUE_PR_WEEK'
       ) {
         return item.ttl === undefined || item.ttl > targetTtlEpochSeconds;

@@ -9,13 +9,14 @@ import type { ReviewProvider, ReviewUsageMetrics } from './review-provider.port.
 import type { StaticAnalysisResult, StaticAnalyzer } from './scanner.port.js';
 
 const DEFAULT_MAX_OUTPUT_TOKENS = 4096;
+const DEFAULT_MAX_MODEL_CALLS = 3;
+const DEFAULT_MAX_REVIEW_DURATION_MS = 90_000;
 const CONSERVATIVE_INPUT_USD_PER_MILLION = 2.5;
-const CONSERVATIVE_OUTPUT_USD_PER_MILLION = 10.0;
 
 export interface BudgetTrackerPort {
-  recordCost(costUsd: number, nowMs?: number): void | Promise<void>;
-  getRollingSpendUsd(nowMs?: number): number | Promise<number>;
-  isBudgetExceeded(nowMs?: number): boolean | Promise<boolean>;
+  recordCost(costUsd: number, nowMs?: number, installationId?: number): void | Promise<void>;
+  getRollingSpendUsd(nowMs?: number, installationId?: number): number | Promise<number>;
+  isBudgetExceeded(nowMs?: number, installationId?: number): boolean | Promise<boolean>;
 }
 
 export class AiProviderCircuitBreaker {
@@ -62,6 +63,8 @@ export interface AiReviewServiceOptions {
   readonly metrics?: MetricsEmitter | undefined;
   readonly defaultMaxInputTokens?: number | undefined;
   readonly defaultMaxOutputTokens?: number | undefined;
+  readonly defaultMaxModelCalls?: number | undefined;
+  readonly maxReviewDurationMs?: number | undefined;
   readonly maxEstimatedCostUsd?: number | undefined;
   readonly allowPartialFallbackOnAiFailure?: boolean | undefined;
   readonly aiAnalysisEnabled?: boolean | undefined;
@@ -76,6 +79,7 @@ export interface ExecuteAiReviewInput {
   readonly promptVersion?: string | undefined;
   readonly maxInputTokens?: number | undefined;
   readonly maxOutputTokens?: number | undefined;
+  readonly maxModelCalls?: number | undefined;
   readonly maxEstimatedCostUsd?: number | undefined;
 }
 
@@ -123,6 +127,8 @@ export class AiReviewService {
   private readonly metrics: MetricsEmitter | undefined;
   private readonly defaultMaxInputTokens: number;
   private readonly defaultMaxOutputTokens: number;
+  private readonly defaultMaxModelCalls: number;
+  private readonly maxReviewDurationMs: number;
   private readonly maxEstimatedCostUsd: number | undefined;
   private readonly allowPartialFallbackOnAiFailure: boolean;
   private readonly aiAnalysisEnabled: boolean;
@@ -136,6 +142,11 @@ export class AiReviewService {
     this.metrics = options.metrics;
     this.defaultMaxInputTokens = options.defaultMaxInputTokens ?? DEFAULT_MAX_INPUT_TOKENS;
     this.defaultMaxOutputTokens = options.defaultMaxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
+    this.defaultMaxModelCalls = Math.max(
+      1,
+      options.defaultMaxModelCalls ?? DEFAULT_MAX_MODEL_CALLS,
+    );
+    this.maxReviewDurationMs = options.maxReviewDurationMs ?? DEFAULT_MAX_REVIEW_DURATION_MS;
     this.maxEstimatedCostUsd = options.maxEstimatedCostUsd;
     this.allowPartialFallbackOnAiFailure = options.allowPartialFallbackOnAiFailure ?? true;
     this.aiAnalysisEnabled = options.aiAnalysisEnabled ?? true;
@@ -144,9 +155,12 @@ export class AiReviewService {
   }
 
   async execute(input: ExecuteAiReviewInput): Promise<ExecuteAiReviewResult> {
+    const executionStartMs = Date.now();
+    const installationId = input.context.ref.installationId;
     const promptDef = getReviewPromptDefinition(input.promptVersion);
     const maxInputTokens = input.maxInputTokens ?? this.defaultMaxInputTokens;
     const maxOutputTokens = input.maxOutputTokens ?? this.defaultMaxOutputTokens;
+    const maxModelCalls = Math.max(1, input.maxModelCalls ?? this.defaultMaxModelCalls);
     const maxEstimatedCostUsd = input.maxEstimatedCostUsd ?? this.maxEstimatedCostUsd;
 
     const staticResult = await this.staticAnalyzer.scan({
@@ -209,12 +223,16 @@ export class AiReviewService {
       };
     }
 
-    if (this.budgetTracker && (await this.budgetTracker.isBudgetExceeded())) {
+    if (
+      this.budgetTracker &&
+      (await this.budgetTracker.isBudgetExceeded(undefined, installationId))
+    ) {
       appendUniqueReason(partialReasons, 'weekly_budget_kill_switch');
-      const rollingSpend = await this.budgetTracker.getRollingSpendUsd();
+      const rollingSpend = await this.budgetTracker.getRollingSpendUsd(undefined, installationId);
       this.logger?.warn('AI analysis skipped because rolling weekly budget ceiling was reached', {
         review_id: input.reviewId,
         correlation_id: input.correlationId,
+        installation_id: installationId,
         rolling_spend_usd: rollingSpend,
         static_findings_count: staticResult.findings.length,
       });
@@ -276,233 +294,353 @@ export class AiReviewService {
       };
     }
 
-    let builtPrompt;
-    try {
-      builtPrompt = buildReviewPrompt({
-        context: input.context,
-        staticFindings: staticResult.findings,
-        promptVersion: promptDef.version,
-        maxInputTokens,
-      });
-    } catch (error) {
-      if (isAppError(error) && error.code === 'BUDGET_EXCEEDED') {
-        appendUniqueReason(partialReasons, 'ai_budget_exceeded');
-        this.logger?.warn('AI review skipped due to prompt token budget limit', {
+    let remainingFiles = [...input.context.files];
+    const allAiFindings: CandidateFinding[] = [];
+    const chunkSummaries: string[] = [];
+    let accumulatedInputTokens = 0;
+    let accumulatedOutputTokens = 0;
+    let accumulatedTotalTokens = 0;
+    let accumulatedCostUsd = 0;
+    let accumulatedDurationMs = 0;
+    let accumulatedRepairAttempts = 0;
+    let lastProvider = '';
+    let lastModel = '';
+    let lastPromptVersion = promptDef.version;
+    let modelCallsMade = 0;
+    let abstainedAny = false;
+    let abstentionReason: string | null = null;
+    let encounteredAiFallbackError: AiExecutionStatus | null = null;
+
+    while (remainingFiles.length > 0 && modelCallsMade < maxModelCalls) {
+      if (modelCallsMade > 0 && Date.now() - executionStartMs >= this.maxReviewDurationMs) {
+        appendUniqueReason(partialReasons, 'review_duration_budget_exceeded');
+        this.logger?.warn('Stopping multi-chunk AI review due to duration budget', {
           review_id: input.reviewId,
           correlation_id: input.correlationId,
-          prompt_version: promptDef.version,
-          max_input_tokens: maxInputTokens,
+          model_calls_made: modelCallsMade,
+          remaining_files: remainingFiles.length,
         });
-
-        return {
-          status: 'partial',
-          aiStatus: 'skipped_budget',
-          promptVersion: promptDef.version,
-          summary: 'AI review skipped because context exceeded the configured input token budget.',
-          staticResult,
-          staticFindings: staticResult.findings,
-          aiFindings: [],
-          candidateFindings: staticResult.findings,
-          usage: null,
-          partialReasons,
-          truncatedFilePaths: [],
-          abstained: false,
-          abstentionReason: null,
-          scannerDurationMs,
-          aiDurationMs: 0,
-        };
+        break;
       }
-      throw error;
-    }
 
-    if (builtPrompt.truncatedFilePaths.length > 0) {
-      appendUniqueReason(partialReasons, 'prompt_context_truncated');
-    }
+      if (
+        modelCallsMade > 0 &&
+        this.budgetTracker &&
+        (await this.budgetTracker.isBudgetExceeded(undefined, installationId))
+      ) {
+        appendUniqueReason(partialReasons, 'weekly_budget_kill_switch');
+        this.logger?.warn('Stopping multi-chunk AI review due to weekly spend budget ceiling', {
+          review_id: input.reviewId,
+          correlation_id: input.correlationId,
+          installation_id: installationId,
+          model_calls_made: modelCallsMade,
+          remaining_files: remainingFiles.length,
+        });
+        break;
+      }
 
-    if (maxEstimatedCostUsd !== undefined) {
-      const upperBoundCostUsd =
-        (builtPrompt.estimatedInputTokens / 1_000_000) * CONSERVATIVE_INPUT_USD_PER_MILLION +
-        (maxOutputTokens / 1_000_000) * CONSERVATIVE_OUTPUT_USD_PER_MILLION;
-      if (upperBoundCostUsd > maxEstimatedCostUsd && builtPrompt.estimatedInputTokens > 0) {
+      let builtPrompt;
+      try {
+        builtPrompt = buildReviewPrompt({
+          context: {
+            ...input.context,
+            files: remainingFiles,
+          },
+          staticFindings: staticResult.findings,
+          promptVersion: promptDef.version,
+          maxInputTokens,
+        });
+      } catch (error) {
+        if (isAppError(error) && error.code === 'BUDGET_EXCEEDED') {
+          appendUniqueReason(partialReasons, 'ai_budget_exceeded');
+          this.logger?.warn('AI review skipped due to prompt token budget limit', {
+            review_id: input.reviewId,
+            correlation_id: input.correlationId,
+            prompt_version: promptDef.version,
+            max_input_tokens: maxInputTokens,
+            model_calls_made: modelCallsMade,
+          });
+
+          if (modelCallsMade === 0) {
+            return {
+              status: 'partial',
+              aiStatus: 'skipped_budget',
+              promptVersion: promptDef.version,
+              summary:
+                'AI review skipped because context exceeded the configured input token budget.',
+              staticResult,
+              staticFindings: staticResult.findings,
+              aiFindings: [],
+              candidateFindings: staticResult.findings,
+              usage: null,
+              partialReasons,
+              truncatedFilePaths: remainingFiles.map((f) => f.path),
+              abstained: false,
+              abstentionReason: null,
+              scannerDurationMs,
+              aiDurationMs: 0,
+            };
+          }
+          break;
+        }
+        throw error;
+      }
+
+      if (builtPrompt.includedFilePaths.length === 0) {
+        break;
+      }
+
+      if (maxEstimatedCostUsd !== undefined) {
+        const remainingCostBudgetUsd = maxEstimatedCostUsd - accumulatedCostUsd;
         const estimatedInputOnlyUsd =
           (builtPrompt.estimatedInputTokens / 1_000_000) * CONSERVATIVE_INPUT_USD_PER_MILLION;
-        if (estimatedInputOnlyUsd > maxEstimatedCostUsd) {
+        if (
+          builtPrompt.estimatedInputTokens > 0 &&
+          (remainingCostBudgetUsd <= 0 || estimatedInputOnlyUsd > remainingCostBudgetUsd)
+        ) {
           appendUniqueReason(partialReasons, 'per_review_cost_budget_exceeded');
           this.logger?.warn('AI review skipped pre-call due to per-review cost cap', {
             review_id: input.reviewId,
             correlation_id: input.correlationId,
             estimated_input_cost_usd: estimatedInputOnlyUsd,
+            remaining_cost_budget_usd: remainingCostBudgetUsd,
             max_estimated_cost_usd: maxEstimatedCostUsd,
+            model_calls_made: modelCallsMade,
           });
-          return {
-            status: 'partial',
-            aiStatus: 'skipped_budget',
-            promptVersion: builtPrompt.promptVersion,
-            summary:
-              'AI review skipped because estimated cost exceeded the per-review budget cap; deterministic static analysis findings were preserved.',
-            staticResult,
-            staticFindings: staticResult.findings,
-            aiFindings: [],
-            candidateFindings: staticResult.findings,
-            usage: null,
-            partialReasons,
-            truncatedFilePaths: builtPrompt.truncatedFilePaths,
-            abstained: false,
-            abstentionReason: null,
-            scannerDurationMs,
-            aiDurationMs: 0,
-          };
+
+          if (modelCallsMade === 0) {
+            return {
+              status: 'partial',
+              aiStatus: 'skipped_budget',
+              promptVersion: builtPrompt.promptVersion,
+              summary:
+                'AI review skipped because estimated cost exceeded the per-review budget cap; deterministic static analysis findings were preserved.',
+              staticResult,
+              staticFindings: staticResult.findings,
+              aiFindings: [],
+              candidateFindings: staticResult.findings,
+              usage: null,
+              partialReasons,
+              truncatedFilePaths: remainingFiles.map((f) => f.path),
+              abstained: false,
+              abstentionReason: null,
+              scannerDurationMs,
+              aiDurationMs: 0,
+            };
+          }
+          break;
         }
       }
-    }
 
-    try {
-      const aiResult = await this.reviewProvider.analyze({
-        reviewId: input.reviewId,
-        correlationId: input.correlationId,
-        promptVersion: builtPrompt.promptVersion,
-        systemPrompt: builtPrompt.systemPrompt,
-        userPrompt: builtPrompt.userPrompt,
-        maxOutputTokens,
-      });
-
-      if (this.budgetTracker) {
-        try {
-          await this.budgetTracker.recordCost(aiResult.usage.estimatedCostUsd);
-        } catch (budgetErr) {
-          this.logger?.warn('Failed to persist AI spend in budgetTracker; continuing', {
-            review_id: input.reviewId,
-            error: budgetErr,
-          });
-        }
-      }
-      this.circuitBreaker.recordSuccess();
-
-      this.metrics?.emit(
-        [
-          { name: 'AiTokensTotal', value: aiResult.usage.totalTokens, unit: 'Count' },
-          { name: 'AiEstimatedCostUsd', value: aiResult.usage.estimatedCostUsd, unit: 'None' },
-          { name: 'AiLatencyMs', value: aiResult.usage.durationMs, unit: 'Milliseconds' },
-        ],
-        { provider: aiResult.usage.provider, model: aiResult.usage.model },
-      );
-
-      if (
-        maxEstimatedCostUsd !== undefined &&
-        aiResult.usage.estimatedCostUsd > maxEstimatedCostUsd
-      ) {
-        this.logger?.warn('AI review estimated cost exceeded configured threshold', {
-          review_id: input.reviewId,
-          correlation_id: input.correlationId,
-          provider: aiResult.usage.provider,
-          model: aiResult.usage.model,
-          prompt_version: builtPrompt.promptVersion,
-          estimated_cost_usd: aiResult.usage.estimatedCostUsd,
-          max_estimated_cost_usd: maxEstimatedCostUsd,
+      try {
+        const aiResult = await this.reviewProvider.analyze({
+          reviewId: input.reviewId,
+          correlationId: input.correlationId,
+          promptVersion: builtPrompt.promptVersion,
+          systemPrompt: builtPrompt.systemPrompt,
+          userPrompt: builtPrompt.userPrompt,
+          maxOutputTokens,
         });
-      }
 
-      this.logger?.info('AI review orchestration completed', {
-        review_id: input.reviewId,
-        correlation_id: input.correlationId,
-        provider: aiResult.usage.provider,
-        model: aiResult.usage.model,
-        prompt_version: builtPrompt.promptVersion,
-        input_tokens: aiResult.usage.inputTokens,
-        output_tokens: aiResult.usage.outputTokens,
-        estimated_cost_usd: aiResult.usage.estimatedCostUsd,
-        static_findings_count: staticResult.findings.length,
-        ai_findings_count: aiResult.findings.length,
-        truncated_files_count: builtPrompt.truncatedFilePaths.length,
-        abstained: aiResult.abstained,
-      });
+        modelCallsMade += 1;
+        lastProvider = aiResult.usage.provider;
+        lastModel = aiResult.usage.model;
+        lastPromptVersion = builtPrompt.promptVersion;
+        accumulatedInputTokens += aiResult.usage.inputTokens;
+        accumulatedOutputTokens += aiResult.usage.outputTokens;
+        accumulatedTotalTokens += aiResult.usage.totalTokens;
+        accumulatedCostUsd = Number(
+          (accumulatedCostUsd + aiResult.usage.estimatedCostUsd).toFixed(8),
+        );
+        accumulatedDurationMs += aiResult.usage.durationMs;
+        accumulatedRepairAttempts += aiResult.usage.repairAttempts;
 
-      const candidateFindings = [...staticResult.findings, ...aiResult.findings];
-      const aiStatus: AiExecutionStatus = aiResult.abstained ? 'abstained' : 'completed';
-      const isPartial = input.context.isPartial || partialReasons.length > 0 || aiResult.abstained;
-
-      return {
-        status: isPartial ? 'partial' : 'completed',
-        aiStatus,
-        promptVersion: builtPrompt.promptVersion,
-        summary: aiResult.summary,
-        staticResult,
-        staticFindings: staticResult.findings,
-        aiFindings: aiResult.findings,
-        candidateFindings,
-        usage: aiResult.usage,
-        partialReasons,
-        truncatedFilePaths: builtPrompt.truncatedFilePaths,
-        abstained: aiResult.abstained,
-        abstentionReason: aiResult.abstentionReason,
-        scannerDurationMs,
-        aiDurationMs: aiResult.usage.durationMs,
-      };
-    } catch (error) {
-      if (isAppError(error) && typeof error.metadata?.['estimatedCostUsd'] === 'number') {
-        const spentCost = error.metadata['estimatedCostUsd'];
-        this.metrics?.emit([{ name: 'AiEstimatedCostUsd', value: spentCost, unit: 'None' }]);
         if (this.budgetTracker) {
           try {
-            await this.budgetTracker.recordCost(spentCost);
+            await this.budgetTracker.recordCost(
+              aiResult.usage.estimatedCostUsd,
+              undefined,
+              installationId,
+            );
           } catch (budgetErr) {
-            this.logger?.warn('Failed to persist failed-call AI spend in budgetTracker', {
+            this.logger?.warn('Failed to persist AI spend in budgetTracker; continuing', {
               review_id: input.reviewId,
               error: budgetErr,
             });
           }
         }
-      }
+        this.circuitBreaker.recordSuccess();
 
-      if (isAppError(error) && error.code === 'AI_PROVIDER_RATE_LIMITED') {
+        this.metrics?.emit(
+          [
+            { name: 'AiTokensTotal', value: aiResult.usage.totalTokens, unit: 'Count' },
+            { name: 'AiEstimatedCostUsd', value: aiResult.usage.estimatedCostUsd, unit: 'None' },
+            { name: 'AiLatencyMs', value: aiResult.usage.durationMs, unit: 'Milliseconds' },
+          ],
+          { provider: aiResult.usage.provider, model: aiResult.usage.model },
+        );
+
+        allAiFindings.push(...aiResult.findings);
+        if (aiResult.summary.trim().length > 0) {
+          chunkSummaries.push(aiResult.summary.trim());
+        }
+        if (aiResult.abstained) {
+          abstainedAny = true;
+          abstentionReason = abstentionReason ?? aiResult.abstentionReason;
+        }
+
+        const truncatedSet = new Set(builtPrompt.truncatedFilePaths);
+        remainingFiles = remainingFiles.filter((f) => truncatedSet.has(f.path));
+      } catch (error) {
+        if (isAppError(error) && typeof error.metadata?.['estimatedCostUsd'] === 'number') {
+          const spentCost = error.metadata['estimatedCostUsd'];
+          accumulatedCostUsd = Number((accumulatedCostUsd + spentCost).toFixed(8));
+          this.metrics?.emit([{ name: 'AiEstimatedCostUsd', value: spentCost, unit: 'None' }]);
+          if (this.budgetTracker) {
+            try {
+              await this.budgetTracker.recordCost(spentCost, undefined, installationId);
+            } catch (budgetErr) {
+              this.logger?.warn('Failed to persist failed-call AI spend in budgetTracker', {
+                review_id: input.reviewId,
+                error: budgetErr,
+              });
+            }
+          }
+        }
+
+        if (isAppError(error) && error.code === 'AI_PROVIDER_RATE_LIMITED') {
+          throw error;
+        }
+
+        if (isAppError(error) && error.code === 'AI_PROVIDER_UNAVAILABLE') {
+          this.circuitBreaker.recordFailure();
+        }
+
+        if (
+          this.allowPartialFallbackOnAiFailure &&
+          isAppError(error) &&
+          (error.code === 'AI_PROVIDER_UNAVAILABLE' || error.code === 'AI_OUTPUT_INVALID')
+        ) {
+          const aiStatus: AiExecutionStatus =
+            error.code === 'AI_OUTPUT_INVALID' ? 'invalid_output' : 'failed';
+          const partialReason =
+            error.code === 'AI_OUTPUT_INVALID' ? 'ai_output_invalid' : 'ai_provider_unavailable';
+          appendUniqueReason(partialReasons, partialReason);
+          this.metrics?.increment('AiProviderError', 1, { error_code: error.code });
+
+          this.logger?.warn('AI provider failed; returning deterministic static findings only', {
+            review_id: input.reviewId,
+            correlation_id: input.correlationId,
+            error_code: error.code,
+            prompt_version: builtPrompt.promptVersion,
+            model_calls_made: modelCallsMade,
+            static_findings_count: staticResult.findings.length,
+          });
+
+          encounteredAiFallbackError = aiStatus;
+          break;
+        }
+
         throw error;
       }
-
-      if (isAppError(error) && error.code === 'AI_PROVIDER_UNAVAILABLE') {
-        this.circuitBreaker.recordFailure();
-      }
-
-      if (
-        this.allowPartialFallbackOnAiFailure &&
-        isAppError(error) &&
-        (error.code === 'AI_PROVIDER_UNAVAILABLE' || error.code === 'AI_OUTPUT_INVALID')
-      ) {
-        const aiStatus: AiExecutionStatus =
-          error.code === 'AI_OUTPUT_INVALID' ? 'invalid_output' : 'failed';
-        const partialReason =
-          error.code === 'AI_OUTPUT_INVALID' ? 'ai_output_invalid' : 'ai_provider_unavailable';
-        appendUniqueReason(partialReasons, partialReason);
-        this.metrics?.increment('AiProviderError', 1, { error_code: error.code });
-
-        this.logger?.warn('AI provider failed; returning deterministic static findings only', {
-          review_id: input.reviewId,
-          correlation_id: input.correlationId,
-          error_code: error.code,
-          prompt_version: builtPrompt.promptVersion,
-          static_findings_count: staticResult.findings.length,
-        });
-
-        return {
-          status: 'partial',
-          aiStatus,
-          promptVersion: builtPrompt.promptVersion,
-          summary:
-            'AI analysis could not complete; deterministic static analysis findings were preserved.',
-          staticResult,
-          staticFindings: staticResult.findings,
-          aiFindings: [],
-          candidateFindings: staticResult.findings,
-          usage: null,
-          partialReasons,
-          truncatedFilePaths: builtPrompt.truncatedFilePaths,
-          abstained: false,
-          abstentionReason: null,
-          scannerDurationMs,
-          aiDurationMs: 0,
-        };
-      }
-
-      throw error;
     }
+
+    const truncatedFilePaths = remainingFiles.map((f) => f.path);
+    if (truncatedFilePaths.length > 0 && !encounteredAiFallbackError) {
+      appendUniqueReason(partialReasons, 'prompt_context_truncated');
+    }
+
+    if (encounteredAiFallbackError !== null && modelCallsMade === 0) {
+      return {
+        status: 'partial',
+        aiStatus: encounteredAiFallbackError,
+        promptVersion: lastPromptVersion,
+        summary:
+          'AI analysis could not complete; deterministic static analysis findings were preserved.',
+        staticResult,
+        staticFindings: staticResult.findings,
+        aiFindings: [],
+        candidateFindings: staticResult.findings,
+        usage: null,
+        partialReasons,
+        truncatedFilePaths,
+        abstained: false,
+        abstentionReason: null,
+        scannerDurationMs,
+        aiDurationMs: 0,
+      };
+    }
+
+    const aggregatedUsage: ReviewUsageMetrics = {
+      provider: lastProvider,
+      model: lastModel,
+      promptVersion: lastPromptVersion,
+      inputTokens: accumulatedInputTokens,
+      outputTokens: accumulatedOutputTokens,
+      totalTokens: accumulatedTotalTokens,
+      estimatedCostUsd: accumulatedCostUsd,
+      durationMs: accumulatedDurationMs,
+      repairAttempts: accumulatedRepairAttempts,
+      modelCalls: modelCallsMade,
+    };
+
+    if (maxEstimatedCostUsd !== undefined && accumulatedCostUsd > maxEstimatedCostUsd) {
+      this.logger?.warn('AI review estimated cost exceeded configured threshold', {
+        review_id: input.reviewId,
+        correlation_id: input.correlationId,
+        provider: aggregatedUsage.provider,
+        model: aggregatedUsage.model,
+        prompt_version: lastPromptVersion,
+        estimated_cost_usd: accumulatedCostUsd,
+        max_estimated_cost_usd: maxEstimatedCostUsd,
+      });
+    }
+
+    this.logger?.info('AI review orchestration completed', {
+      review_id: input.reviewId,
+      correlation_id: input.correlationId,
+      provider: aggregatedUsage.provider,
+      model: aggregatedUsage.model,
+      prompt_version: lastPromptVersion,
+      model_calls: modelCallsMade,
+      input_tokens: aggregatedUsage.inputTokens,
+      output_tokens: aggregatedUsage.outputTokens,
+      estimated_cost_usd: aggregatedUsage.estimatedCostUsd,
+      static_findings_count: staticResult.findings.length,
+      ai_findings_count: allAiFindings.length,
+      truncated_files_count: truncatedFilePaths.length,
+      abstained: abstainedAny,
+    });
+
+    const candidateFindings = [...staticResult.findings, ...allAiFindings];
+    const aiStatus: AiExecutionStatus =
+      encounteredAiFallbackError ?? (abstainedAny ? 'abstained' : 'completed');
+    const isPartial =
+      input.context.isPartial ||
+      partialReasons.length > 0 ||
+      abstainedAny ||
+      encounteredAiFallbackError !== null;
+    const summary =
+      chunkSummaries.length <= 1
+        ? (chunkSummaries[0] ?? 'AI review completed with no summary.')
+        : chunkSummaries.join(' ').slice(0, 2000);
+
+    return {
+      status: isPartial ? 'partial' : 'completed',
+      aiStatus,
+      promptVersion: lastPromptVersion,
+      summary,
+      staticResult,
+      staticFindings: staticResult.findings,
+      aiFindings: allAiFindings,
+      candidateFindings,
+      usage: aggregatedUsage,
+      partialReasons,
+      truncatedFilePaths,
+      abstained: abstainedAny,
+      abstentionReason,
+      scannerDurationMs,
+      aiDurationMs: accumulatedDurationMs,
+    };
   }
 }

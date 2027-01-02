@@ -1359,14 +1359,14 @@ This roadmap is ordered by dependency. Each phase has an exit gate; do not start
 Tasks:
 
 - [ ] Confirm the target GitHub account type and installation model.
-- [ ] Define the supported languages and first review categories.
-- [ ] Define what counts as one completed weekly PR review.
-- [ ] Establish privacy/retention policy and model-provider data terms.
-- [ ] Define cost ceiling per review and per week.
-- [ ] Choose the primary AWS region and environment strategy.
-- [ ] Create repository, branch protection, contribution policy, and security reporting process.
+- [x] Define the supported languages and first review categories.
+- [x] Define what counts as one completed weekly PR review.
+- [x] Establish privacy/retention policy and model-provider data terms.
+- [x] Define cost ceiling per review and per week.
+- [x] Choose the primary AWS region and environment strategy.
+- [x] Create repository, branch protection, contribution policy, and security reporting process.
 - [ ] Create issue labels, milestones, and release conventions.
-- [ ] Record accepted architecture decisions as ADRs.
+- [x] Record accepted architecture decisions as ADRs.
 
 **Exit gate:** Product scope, data handling, initial stack, permission model, and success metrics are approved.
 
@@ -1376,13 +1376,13 @@ Tasks:
 
 Tasks:
 
-- [ ] Create the TypeScript project and lock dependencies.
-- [ ] Establish lint, formatting, type-check, and test commands.
-- [ ] Create AWS CDK app and environment configuration.
-- [ ] Provision API Gateway, webhook Lambda, DynamoDB Stream/outbox dispatcher, SQS, DLQ, worker Lambda, DynamoDB, logs, alarms, and secret references.
-- [ ] Define IAM roles separately for webhook receiver and worker.
-- [ ] Add infrastructure validation and deployment workflow.
-- [ ] Add structured logging and correlation ID helpers.
+- [x] Create the TypeScript project and lock dependencies.
+- [x] Establish lint, formatting, type-check, and test commands.
+- [x] Create AWS CDK app and environment configuration.
+- [x] Provision API Gateway, webhook Lambda, DynamoDB Stream/outbox dispatcher, SQS, DLQ, worker Lambda, DynamoDB, logs, alarms, and secret references.
+- [x] Define IAM roles separately for webhook receiver and worker.
+- [x] Add infrastructure validation and deployment workflow.
+- [x] Add structured logging and correlation ID helpers.
 
 **Exit gate:** Development stack deploys from IaC; no long-lived server is required; CI is green.
 
@@ -1394,14 +1394,14 @@ Tasks:
 
 - [ ] Register development GitHub App.
 - [ ] Configure minimum permissions and webhook events.
-- [ ] Add secure secret storage for App private key and webhook secret.
-- [ ] Implement raw-body signature verification.
-- [ ] Implement event/action allowlist and payload schema validation.
-- [ ] Implement transactional delivery/job/outbox creation using conditional database writes.
-- [ ] Implement DynamoDB Stream outbox dispatcher to SQS with at-least-once-safe handling.
-- [ ] Respond promptly after durable database acceptance.
-- [ ] Implement installation creation, suspension, deletion, and repository add/remove handling.
-- [ ] Add webhook security and replay tests.
+- [x] Add secure secret storage for App private key and webhook secret.
+- [x] Implement raw-body signature verification.
+- [x] Implement event/action allowlist and payload schema validation.
+- [x] Implement transactional delivery/job/outbox creation using conditional database writes.
+- [x] Implement DynamoDB Stream outbox dispatcher to SQS with at-least-once-safe handling.
+- [x] Respond promptly after durable database acceptance.
+- [x] Implement installation creation, suspension, deletion, and repository add/remove handling.
+- [x] Add webhook security and replay tests.
 
 **Exit gate:** Valid test deliveries enqueue exactly one job; invalid signatures are rejected; duplicates do not create duplicate jobs.
 
@@ -1411,14 +1411,14 @@ Tasks:
 
 Tasks:
 
-- [ ] Implement installation-token generation and safe caching.
-- [ ] Implement PR metadata retrieval.
-- [ ] Implement changed-file and diff retrieval.
-- [ ] Implement patch parsing and changed-line mapping.
-- [ ] Implement file filters and context-budget limits.
-- [ ] Handle renamed/deleted files, missing patches, binary files, and large PRs.
-- [ ] Re-check head SHA and repository installation status.
-- [ ] Add GitHub API contract tests and rate-limit handling.
+- [x] Implement installation-token generation and safe caching.
+- [x] Implement PR metadata retrieval.
+- [x] Implement changed-file and diff retrieval.
+- [x] Implement patch parsing and changed-line mapping.
+- [x] Implement file filters and context-budget limits.
+- [x] Handle renamed/deleted files, missing patches, binary files, and large PRs.
+- [x] Re-check head SHA and repository installation status.
+- [x] Add GitHub API contract tests and rate-limit handling.
 
 **Exit gate:** Test PR context is complete, bounded, and consistently mapped to file/line locations.
 
@@ -1428,13 +1428,13 @@ Tasks:
 
 Tasks:
 
-- [ ] Implement the review job state machine.
-- [ ] Implement review identity and publication idempotency.
-- [ ] Implement worker queue handler and partial batch responses.
-- [ ] Add stale-job detection and superseding behavior.
-- [ ] Add bounded retry/backoff classification.
-- [ ] Add DLQ handling and operator replay metadata.
-- [ ] Add job-level telemetry and state-transition tests.
+- [x] Implement the review job state machine.
+- [x] Implement review identity and publication idempotency.
+- [x] Implement worker queue handler and partial batch responses.
+- [x] Add stale-job detection and superseding behavior.
+- [x] Add bounded retry/backoff classification.
+- [x] Add DLQ handling and operator replay metadata.
+- [x] Add job-level telemetry and state-transition tests.
 
 **Exit gate:** Duplicate and concurrent jobs cannot publish duplicate side effects; stale head SHA jobs are safely superseded.
 
@@ -1444,13 +1444,13 @@ Tasks:
 
 Tasks:
 
-- [ ] Select static-analysis engine and supported language rules.
-- [ ] Create scanner adapter and normalized finding contract.
-- [ ] Pin scanner version and rules configuration.
-- [ ] Add true-positive and false-positive fixtures for each enabled rule.
-- [ ] Redact secret values from output.
+- [x] Select static-analysis engine and supported language rules.
+- [x] Create scanner adapter and normalized finding contract.
+- [x] Pin scanner version and rules configuration.
+- [x] Add true-positive and false-positive fixtures for each enabled rule.
+- [x] Redact secret values from output.
 - [ ] Run scanner in a credential-restricted environment.
-- [ ] Add scanner timeout, failure, and partial-result behavior.
+- [x] Add scanner timeout, failure, and partial-result behavior.
 
 **Exit gate:** Scanner results are reproducible, mapped to changed files, and pass precision checks on the initial fixture set.
 
@@ -1460,15 +1460,15 @@ Tasks:
 
 Tasks:
 
-- [ ] Define provider-neutral review interface.
-- [ ] Implement one initial model-provider adapter.
-- [ ] Create versioned system prompt and strict output schema.
-- [ ] Implement context construction, redaction, token budgeting, timeout, and retry.
-- [ ] Implement prompt-injection fixtures and output validation.
-- [ ] Implement severity/confidence rubric and abstention behavior.
-- [ ] Build evaluation dataset and baseline metrics.
-- [ ] Compare AI findings with deterministic scanner results and deduplicate.
-- [ ] Add curated learning-resource catalogue and matcher.
+- [x] Define provider-neutral review interface.
+- [x] Implement one initial model-provider adapter.
+- [x] Create versioned system prompt and strict output schema.
+- [x] Implement context construction, redaction, token budgeting, timeout, and retry.
+- [x] Implement prompt-injection fixtures and output validation.
+- [x] Implement severity/confidence rubric and abstention behavior.
+- [x] Build evaluation dataset and baseline metrics.
+- [x] Compare AI findings with deterministic scanner results and deduplicate.
+- [x] Add curated learning-resource catalogue and matcher.
 
 **Exit gate:** Evaluation demonstrates acceptable precision, line accuracy, actionability, latency, and cost for the supported languages and categories.
 
@@ -1478,14 +1478,14 @@ Tasks:
 
 Tasks:
 
-- [ ] Implement Check Run creation/update lifecycle.
-- [ ] Build Check Run summary formatter.
-- [ ] Implement inline review comment mapping to current diff lines.
-- [ ] Batch comments in a consolidated review.
-- [ ] Add publication idempotency and retry handling.
-- [ ] Ensure the latest head SHA is checked immediately before publication.
-- [ ] Add no-findings, partial, skipped, and failed result states.
-- [ ] Add contributor-friendly comment templates and safe link rendering.
+- [x] Implement Check Run creation/update lifecycle.
+- [x] Build Check Run summary formatter.
+- [x] Implement inline review comment mapping to current diff lines.
+- [x] Batch comments in a consolidated review.
+- [x] Add publication idempotency and retry handling.
+- [x] Ensure the latest head SHA is checked immediately before publication.
+- [x] Add no-findings, partial, skipped, and failed result states.
+- [x] Add contributor-friendly comment templates and safe link rendering.
 
 **Exit gate:** End-to-end test PRs display correct Check Run output and only valid, non-duplicate inline comments.
 
@@ -1495,13 +1495,13 @@ Tasks:
 
 Tasks:
 
-- [ ] Complete threat model and abuse-case review.
-- [ ] Review IAM policies and GitHub permission list.
-- [ ] Validate encryption, secret rotation, and log redaction.
-- [ ] Test prompt injection, cross-tenant isolation, and malformed outputs.
-- [ ] Validate retention, deletion, and uninstallation behavior.
-- [ ] Conduct dependency and infrastructure security scans.
-- [ ] Create vulnerability disclosure and incident response procedures.
+- [x] Complete threat model and abuse-case review.
+- [x] Review IAM policies and GitHub permission list.
+- [x] Validate encryption, secret rotation, and log redaction.
+- [x] Test prompt injection, cross-tenant isolation, and malformed outputs.
+- [x] Validate retention, deletion, and uninstallation behavior.
+- [x] Conduct dependency and infrastructure security scans.
+- [x] Create vulnerability disclosure and incident response procedures.
 
 **Exit gate:** Critical/high risks have mitigations and owners; security reviewer signs off for limited beta.
 
@@ -1511,13 +1511,13 @@ Tasks:
 
 Tasks:
 
-- [ ] Create representative small/medium/large PR fixtures.
-- [ ] Run baseline, 50-events/5-minute burst, and soak tests.
+- [x] Create representative small/medium/large PR fixtures.
+- [x] Run baseline, 50-events/5-minute burst, and soak tests.
 - [ ] Tune Lambda memory, timeout, reserved/max concurrency, and SQS batch size.
 - [ ] Tune per-installation fairness and model-provider concurrency.
-- [ ] Validate rate-limit backoff and DLQ behavior.
+- [x] Validate rate-limit backoff and DLQ behavior.
 - [ ] Measure cost per completed PR and weekly cost projection.
-- [ ] Set alert thresholds and budget kill switch.
+- [x] Set alert thresholds and budget kill switch.
 - [ ] Record capacity test results and supported workload envelope.
 
 **Exit gate:** 500+ unique weekly review jobs are demonstrated or the capacity gap is documented with a funded remediation plan; no uncontrolled queue/cost growth occurs under test.
@@ -1622,41 +1622,41 @@ Tasks:
 
 ## Product and UX
 
-- [ ] Supported languages and review categories are documented.
+- [x] Supported languages and review categories are documented.
 - [ ] Bot review tone and publication thresholds are approved.
-- [ ] Repository owners can disable the App or categories.
-- [ ] Partial review and skipped-file behavior is disclosed.
-- [ ] No automatic merge, approval, or code push is enabled.
+- [x] Repository owners can disable the App or categories.
+- [x] Partial review and skipped-file behavior is disclosed.
+- [x] No automatic merge, approval, or code push is enabled.
 
 ## GitHub integration
 
-- [ ] App permissions are least privilege and documented.
-- [ ] Webhook events are minimized.
-- [ ] Signature verification and replay tests pass.
-- [ ] Installation and repository removal events are handled.
+- [x] App permissions are least privilege and documented.
+- [x] Webhook events are minimized.
+- [x] Signature verification and replay tests pass.
+- [x] Installation and repository removal events are handled.
 - [ ] Check Run/review creation works on a dedicated test repository.
-- [ ] Rate-limit handling is tested.
+- [x] Rate-limit handling is tested.
 
 ## AI and security
 
-- [ ] Prompt is versioned and adversarially tested.
-- [ ] Model output is schema-validated.
-- [ ] Inline findings require valid changed-line mapping.
-- [ ] High-impact findings require strong evidence.
-- [ ] Static-analysis rules are tested against true/false positives.
-- [ ] Source/secret redaction is verified.
-- [ ] No contributor-controlled code runs in the MVP.
-- [ ] Data processing/retention notice is published.
+- [x] Prompt is versioned and adversarially tested.
+- [x] Model output is schema-validated.
+- [x] Inline findings require valid changed-line mapping.
+- [x] High-impact findings require strong evidence.
+- [x] Static-analysis rules are tested against true/false positives.
+- [x] Source/secret redaction is verified.
+- [x] No contributor-controlled code runs in the MVP.
+- [x] Data processing/retention notice is published.
 
 ## Reliability and operations
 
-- [ ] Duplicate delivery test passes.
-- [ ] Stale SHA test passes.
-- [ ] Retry and DLQ replay procedures are documented.
-- [ ] Queue age, worker errors, provider errors, and cost are monitored.
-- [ ] Emergency disable feature flag is tested.
+- [x] Duplicate delivery test passes.
+- [x] Stale SHA test passes.
+- [x] Retry and DLQ replay procedures are documented.
+- [x] Queue age, worker errors, provider errors, and cost are monitored.
+- [x] Emergency disable feature flag is tested.
 - [ ] Secret rotation runbook is tested.
-- [ ] Backup/retention/deletion behavior is understood.
+- [x] Backup/retention/deletion behavior is understood.
 
 ## Scale and cost
 
@@ -1664,7 +1664,7 @@ Tasks:
 - [ ] Burst and soak tests pass within the target workload envelope.
 - [ ] p50/p95 latency is measured.
 - [ ] Per-review and weekly costs are measured.
-- [ ] Per-installation fairness is verified.
+- [x] Per-installation fairness is verified.
 - [ ] Provider and GitHub rate-limit behavior is validated.
 
 ---

@@ -7,6 +7,7 @@ import type {
 import type { PublicationOutcome } from '../../domain/review/types.js';
 import { isAppError } from '../../shared/errors.js';
 import type { Logger } from '../../shared/logger.js';
+import type { MetricsEmitter } from '../../shared/metrics.js';
 import type { ExecuteAiReviewResult } from '../review-orchestrator/ai-review.service.js';
 import type { ValidateAndSelectResult } from '../review-orchestrator/finding-validation.service.js';
 import type { GitHubClient } from '../review-orchestrator/github.port.js';
@@ -22,6 +23,7 @@ export interface GitHubReviewPublisherOptions {
   readonly checkRunName?: string | undefined;
   readonly inlinePublicationEnabled?: boolean | undefined;
   readonly logger?: Logger | undefined;
+  readonly metrics?: MetricsEmitter | undefined;
 }
 
 export interface PublishReviewInput {
@@ -74,12 +76,14 @@ export class GitHubReviewPublisher {
   private readonly checkRunName: string;
   private readonly inlinePublicationEnabled: boolean;
   private readonly logger: Logger | undefined;
+  private readonly metrics: MetricsEmitter | undefined;
 
   constructor(options: GitHubReviewPublisherOptions) {
     this.githubClient = options.githubClient;
     this.checkRunName = options.checkRunName ?? CHECK_RUN_NAME;
     this.inlinePublicationEnabled = options.inlinePublicationEnabled ?? true;
     this.logger = options.logger;
+    this.metrics = options.metrics;
   }
 
   async publishInProgressCheckRun(input: {
@@ -298,6 +302,7 @@ export class GitHubReviewPublisher {
         }
 
         if (is422) {
+          this.metrics?.increment('GitHubValidationRejected422');
           this.logger?.warn('Inline PR review comments rejected (422); updated Check Run summary', {
             review_id: input.reviewId,
             correlation_id: input.correlationId,

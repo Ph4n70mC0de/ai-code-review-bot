@@ -129,7 +129,7 @@ This runbook documents production and staging procedures for the AWS serverless 
   2. **Disable inline PR review comments (keeps Check Run summaries active):**
      Set `ENABLE_INLINE_PUBLICATION=false` on `ReviewWorkerFunction`. `GitHubReviewPublisher` skips `createPullRequestReview` and publishes a Check Run noting `inline_publication_disabled_by_kill_switch`.
   3. **Tighten cost ceilings cleanly without code changes:**
-     Update `MAX_COST_PER_REVIEW_USD` / `MAX_WEEKLY_BUDGET_USD` / `MAX_REVIEWS_PER_INSTALLATION_PER_HOUR` environment variables on `ReviewWorkerFunction`, and sync permanent changes in `infra/` via CDK.
+     Update `MAX_COST_PER_REVIEW_USD` / `MAX_WEEKLY_BUDGET_USD` / `MAX_INSTALLATION_WEEKLY_BUDGET_USD` / `MAX_MODEL_CALLS_PER_REVIEW` / `MAX_REVIEWS_PER_INSTALLATION_PER_HOUR` environment variables on `ReviewWorkerFunction`, and sync permanent changes in `infra/` via CDK.
 
 ## 11. CloudWatch Operational Dashboard
 
@@ -140,6 +140,8 @@ This runbook documents production and staging procedures for the AWS serverless 
   - **Lambda Errors & Throttles:** across all 5 functions (`WebhookFunction`, `OutboxDispatcherFunction`, `OutboxReconcilerFunction`, `ReviewWorkerFunction`, `UninstallCleanupFunction`).
   - **Processing Latency:** p50 and p95 `Duration` for `WebhookFunction` and `ReviewWorkerFunction`.
   - **API Gateway Ingress Traffic & Errors:** request `Count`, `4xx`, `5xx`, and p95 `Latency`.
-  - **Application Outcomes, Spend & Throughput (EMF):** `WebhookAccepted`, `WebhookDuplicate`, `WebhookSignatureFailure`, `ReviewJobCompleted`, `ReviewJobPartial`, `ReviewJobFailedPermanent`, `UniquePrReviewed`, `RevisionJobCompleted`, `AiEstimatedCostUsd`, `AiProviderError`, `AiProviderRateLimited`, `GitHubRateLimited`, `OutboxDeadLettered`, `FindingsPublished`, `FindingsInline`, `FindingsSuppressed`, `AiLatencyMs`, `ReviewDurationMs`, and `OutboxOldestAgeSeconds`.
-  - **Alerts Topic:** All CloudWatch alarms notify `AlertsTopicArn`.
+  - **Application Outcomes, Spend & Throughput (EMF):** `WebhookAccepted`, `WebhookDuplicate`, `WebhookSignatureFailure`, `ReviewJobCompleted`, `ReviewJobPartial`, `ReviewJobFailedPermanent`, `UniquePrReviewed`, `RevisionJobCompleted`, `AiEstimatedCostUsd`, `AiProviderError`, `AiProviderRateLimited`, `GitHubRateLimited`, `GitHubPermissionDenied`, `GitHubValidationRejected422`, `OutboxDeadLettered`, `FindingsPublished`, `FindingsInline`, `FindingsSuppressed`, `AiLatencyMs`, `ReviewDurationMs`, and `OutboxOldestAgeSeconds`.
+  - **Distributed Tracing:** AWS X-Ray active tracing (`Tracing.ACTIVE`) is enabled on all 5 Lambda functions.
+  - **Alerts Topic:** All CloudWatch alarms (including `OutboxPendingAgeAlarm`) notify `AlertsTopicArn` (optionally subscribed via CDK `-c alertEmail=...`).
   - **Repository Configuration CLI:** Manage per-repository overrides (`FR-016`) via `npm run ops:repo-config -- --action <get|set|delete> --installation-id <id> --repository-id <id> --table-name <ReviewJobsTableName>`.
+  - **Learning Catalogue Link Validator:** Check curated URL liveness and freshness via `npm run ops:validate-catalogue`.
