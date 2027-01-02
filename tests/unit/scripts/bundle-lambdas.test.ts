@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { bundleAllLambdas, LAMBDA_ENTRIES } from '../../../scripts/bundle-lambdas.js';
 
 describe('bundleAllLambdas', () => {
-  it('bundles all 5 Lambda entrypoints as self-contained ESM modules exporting handler() and copies Semgrep rules', async () => {
+  it('bundles all 6 Lambda entrypoints as self-contained ESM modules exporting handler() and copies Semgrep rules', async () => {
     const outputs = await bundleAllLambdas();
     expect(outputs).toHaveLength(LAMBDA_ENTRIES.length);
 
@@ -48,6 +48,11 @@ describe('bundleAllLambdas', () => {
     expect(
       existsSync(
         path.resolve(process.cwd(), 'dist/lambda/review-worker/resources/semgrep/rules.yml'),
+      ),
+    ).toBe(true);
+    expect(
+      existsSync(
+        path.resolve(process.cwd(), 'dist/lambda/static-scanner/resources/semgrep/rules.yml'),
       ),
     ).toBe(true);
   }, 30_000);

@@ -5,7 +5,7 @@ This runbook documents production and staging procedures for the AWS serverless 
 ## Resource Inventory Reference
 
 - **HTTP Ingress:** API Gateway HTTP API (`WebhookHttpApi`: `POST /webhooks/github`, `GET /health`)
-- **Lambdas:** `WebhookFunction`, `OutboxDispatcherFunction`, `OutboxReconcilerFunction`, `ReviewWorkerFunction`, `UninstallCleanupFunction`
+- **Lambdas:** `WebhookFunction`, `OutboxDispatcherFunction`, `OutboxReconcilerFunction`, `StaticScannerFunction` (isolated, zero-credential role), `ReviewWorkerFunction`, `UninstallCleanupFunction`
 - **Queues:** `ReviewQueue` (Standard SQS), `ReviewDeadLetterQueue` (`maxReceiveCount: 5`), `OutboxStreamDeadLetterQueue`
 - **Database:** DynamoDB `ReviewJobsTable` (single table with `GSI1`, `GSI2`, and DynamoDB Streams)
 - **Secrets Manager Entries:**
@@ -141,7 +141,9 @@ This runbook documents production and staging procedures for the AWS serverless 
   - **Processing Latency:** p50 and p95 `Duration` for `WebhookFunction` and `ReviewWorkerFunction`.
   - **API Gateway Ingress Traffic & Errors:** request `Count`, `4xx`, `5xx`, and p95 `Latency`.
   - **Application Outcomes, Spend & Throughput (EMF):** `WebhookAccepted`, `WebhookDuplicate`, `WebhookSignatureFailure`, `ReviewJobCompleted`, `ReviewJobPartial`, `ReviewJobFailedPermanent`, `UniquePrReviewed`, `RevisionJobCompleted`, `AiEstimatedCostUsd`, `AiProviderError`, `AiProviderRateLimited`, `GitHubRateLimited`, `GitHubPermissionDenied`, `GitHubValidationRejected422`, `OutboxDeadLettered`, `FindingsPublished`, `FindingsInline`, `FindingsSuppressed`, `AiLatencyMs`, `ReviewDurationMs`, and `OutboxOldestAgeSeconds`.
-  - **Distributed Tracing:** AWS X-Ray active tracing (`Tracing.ACTIVE`) is enabled on all 5 Lambda functions.
-  - **Alerts Topic:** All CloudWatch alarms (including `OutboxPendingAgeAlarm`) notify `AlertsTopicArn` (optionally subscribed via CDK `-c alertEmail=...`).
-  - **Repository Configuration CLI:** Manage per-repository overrides (`FR-016`) via `npm run ops:repo-config -- --action <get|set|delete> --installation-id <id> --repository-id <id> --table-name <ReviewJobsTableName>`.
+  - **Distributed Tracing:** AWS X-Ray active tracing (`Tracing.ACTIVE`) is enabled on all 6 Lambda functions.
+  - **Alerts Topic:** All CloudWatch alarms (including `OutboxPendingAgeAlarm` and `StaticScannerErrorsAlarm`) notify `AlertsTopicArn` (optionally subscribed via CDK `-c alertEmail=...`).
+  - **Repository Configuration CLI:** Manage per-repository overrides (`FR-016`) via `npm run ops:repo-config -- --action <get|set|delete> --installation-id <id> --repository-id <id> --table-name <ReviewJobsTableName>`. Repositories may also supply `.ai-code-review.json` on their base branch to narrow scope/caps or opt out.
   - **Learning Catalogue Link Validator:** Check curated URL liveness and freshness via `npm run ops:validate-catalogue`.
+  - **Maintainer Finding Feedback CLI:** Record quality labels (`valid`, `false_positive`, `noisy`, `helpful`) via `npm run ops:finding-feedback -- --review-id <id> --finding-id <id> --label <label> --recorded-by <user>`.
+  - **Weekly Acceptance Report CLI (Sec. 19.4):** Generate rolling 7-day throughput, latency, cost, queue/DLQ, finding, and false-positive rate reports via `npm run ops:weekly-report -- --table-name <ReviewJobsTableName> [--queue-url <url>] [--dlq-url <url>]`.

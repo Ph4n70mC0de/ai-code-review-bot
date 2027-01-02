@@ -218,7 +218,9 @@ Optional stack configuration parameters (pass via CDK context `-c` or environmen
 
 - `-c alertEmail=<EMAIL>` (or `ALERT_EMAIL`) — attaches an email subscription to `AlertsTopicArn` (no subscription is created when omitted).
 - `enableArtifactsBucket` (in `infra/config/environment.ts`) — defaults to `false` for least-privilege IAM because source and diffs are processed in memory; enable only when oversized artifact persistence is explicitly required.
-- Worker runtime controls configured on `ReviewWorkerFunction`: `ENABLE_IN_PROGRESS_CHECK_RUN` (default `true`), `MAX_MODEL_CALLS_PER_REVIEW` (default `3`), `MAX_COST_PER_REVIEW_USD` (default `0.05`), `MAX_WEEKLY_BUDGET_USD` (default `150`), `MAX_INSTALLATION_WEEKLY_BUDGET_USD` (default `25`), and `MAX_REVIEWS_PER_INSTALLATION_PER_HOUR` (default `30`).
+- Worker runtime controls configured on `ReviewWorkerFunction`: `ENABLE_IN_PROGRESS_CHECK_RUN` (default `true`), `SCANNER_FUNCTION_NAME` (invokes the isolated, zero-credential `StaticScannerFunction` Lambda), `MAX_MODEL_CALLS_PER_REVIEW` (default `3`), `MAX_COST_PER_REVIEW_USD` (default `0.05`), `MAX_WEEKLY_BUDGET_USD` (default `150`), `MAX_INSTALLATION_WEEKLY_BUDGET_USD` (default `25`), and `MAX_REVIEWS_PER_INSTALLATION_PER_HOUR` (default `30`).
+- Repository maintainers may also add `.ai-code-review.json` on the repository's **base branch** (`baseSha`) to opt out or narrow review scope/caps (operator DynamoDB overrides take precedence for security ceilings).
+- All GitHub Actions in `.github/workflows/*.yml` are pinned to verified 40-character commit SHAs (`npm run release:check` enforces `workflow_action_pinning`).
 
 Validate curated learning resource links periodically before releases:
 

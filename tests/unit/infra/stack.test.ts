@@ -235,10 +235,10 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
     });
   });
 
-  it('provisions 5 Node.js 22 Lambdas, stream ESMs with DLQ filters, EventBridge reconciler, and SQS ESM', () => {
+  it('provisions 6 Node.js 22 Lambdas, stream ESMs with DLQ filters, EventBridge reconciler, and SQS ESM', () => {
     const template = synthesizeStack();
 
-    template.resourceCountIs('AWS::Lambda::Function', 5);
+    template.resourceCountIs('AWS::Lambda::Function', 6);
     const functions = template.findResources('AWS::Lambda::Function') as Record<
       string,
       CloudFormationFunctionResource
@@ -325,8 +325,9 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
     const reconcilerRole = roleFor('OutboxReconcilerFunction');
     const workerRole = roleFor('ReviewWorkerFunction');
     const cleanupRole = roleFor('UninstallCleanupFunction');
+    const scannerRole = roleFor('StaticScannerFunction');
 
-    expect(roleIds.size).toBe(5);
+    expect(roleIds.size).toBe(6);
 
     // 1. Webhook role: webhook secret + GSI1/GSI2 Query ONLY, no SQS, no S3, no app private key or OpenAI key
     const webhookStatements = getStatementsForRole(template, webhookRole);
@@ -384,6 +385,21 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
     expect(cleanupSerialized).not.toContain('secretsmanager:');
     expect(cleanupSerialized).not.toContain('s3:');
 
+    // 6. Isolated static scanner role: CloudWatch Logs ONLY (ZERO secrets, DynamoDB, SQS, S3)
+    const scannerStatements = getStatementsForRole(template, scannerRole);
+    const scannerSerialized = JSON.stringify(scannerStatements);
+    expect(scannerSerialized).toContain('logs:PutLogEvents');
+    expect(scannerSerialized).not.toContain('secretsmanager:');
+    expect(scannerSerialized).not.toContain('dynamodb:');
+    expect(scannerSerialized).not.toContain('sqs:');
+    expect(scannerSerialized).not.toContain('s3:');
+    expect(workerSerialized).toContain('lambda:InvokeFunction');
+    const workerInvokeStmts = workerStatements.filter((s) =>
+      statementActions(s).includes('lambda:InvokeFunction'),
+    );
+    expect(workerInvokeStmts).toHaveLength(1);
+    expect(serializedResource(workerInvokeStmts[0]?.Resource)).not.toBe('"*"');
+
     // Verify no wildcard resource is granted for Secrets Manager or S3 on any role
     for (const stmt of [
       ...webhookStatements,
@@ -391,6 +407,7 @@ describe('AiCodeReviewBotStack CDK synthesis & security invariants', () => {
       ...reconcilerStatements,
       ...workerStatements,
       ...cleanupStatements,
+      ...scannerStatements,
     ]) {
       const actions = statementActions(stmt);
       if (actions.some((a) => a.startsWith('secretsmanager:') || a.startsWith('s3:'))) {

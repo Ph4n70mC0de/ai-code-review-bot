@@ -4,7 +4,7 @@ import type { PreparedReviewFile } from '../../domain/review/context.types.js';
 export type ScannerStatus = 'completed' | 'partial' | 'unavailable' | 'failed';
 
 export interface ScannerExecutionReport {
-  readonly engine: 'builtin' | 'semgrep';
+  readonly engine: 'builtin' | 'semgrep' | 'static-scanner-lambda' | 'isolated-lambda-scanner';
   readonly status: ScannerStatus;
   readonly durationMs: number;
   readonly findingsCount: number;

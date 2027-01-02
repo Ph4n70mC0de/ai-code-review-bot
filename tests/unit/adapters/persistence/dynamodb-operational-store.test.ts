@@ -324,4 +324,37 @@ describe('DynamoDbOperationalStore', () => {
     expect(send.mock.calls[3]?.[0]).toBeInstanceOf(BatchGetCommand);
     expect(await store.isBudgetExceeded(nowMs, 42)).toBe(true);
   });
+
+  it('records maintainer feedback labels conditionally on persisted ReviewFinding records', async () => {
+    const send = vi.fn().mockResolvedValue({});
+    const store = new DynamoDbOperationalStore({
+      docClient: { send },
+      tableName,
+      maxReviewsPerInstallationPerHour: 30,
+      maxWeeklyBudgetUsd: 150,
+    });
+
+    await store.recordFindingFeedback({
+      reviewId: 'review#10#20#1#sha#1.0.0',
+      findingId: 'finding-123',
+      label: 'false_positive',
+      recordedBy: 'maintainer-1',
+      recordedAt: '2027-01-02T00:00:00.000Z',
+      note: 'Validated by middleware',
+    });
+
+    const cmd = send.mock.calls[0]?.[0] as UpdateCommand;
+    expect(cmd).toBeInstanceOf(UpdateCommand);
+    expect(cmd.input.Key).toEqual({
+      pk: 'review#10#20#1#sha#1.0.0',
+      sk: 'FINDING#finding-123',
+    });
+    expect(cmd.input.ConditionExpression).toBe('attribute_exists(pk)');
+    expect(cmd.input.ExpressionAttributeValues).toMatchObject({
+      ':label': 'false_positive',
+      ':recordedBy': 'maintainer-1',
+      ':recordedAt': '2027-01-02T00:00:00.000Z',
+      ':note': 'Validated by middleware',
+    });
+  });
 });

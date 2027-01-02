@@ -3,8 +3,11 @@ import type {
   ReviewUsageRecorder,
 } from '../../adapters/persistence/dynamodb-operational-store.js';
 import {
+  REPO_CONFIG_FILE_PATH,
   type RepositoryConfig,
   type RepositoryConfigProvider,
+  RepositoryConfigSchema,
+  mergeRepositoryConfigs,
   toBudgetOverrides,
   toFileFilterOverrides,
   toPublicationPolicy,
@@ -34,7 +37,8 @@ import type {
 import type { PrContextService } from './pr-context.service.js';
 
 export interface DefaultReviewPipelineDeps {
-  readonly githubClient: Pick<GitHubClient, 'getCurrentPullRequestHead'>;
+  readonly githubClient: Pick<GitHubClient, 'getCurrentPullRequestHead'> &
+    Partial<Pick<GitHubClient, 'getFileContent'>>;
   readonly prContextService: Pick<PrContextService, 'prepareContext'>;
   readonly aiReviewService: Pick<AiReviewService, 'execute'>;
   readonly findingValidationService: Pick<FindingValidationService, 'validateAndSelect'>;
@@ -83,7 +87,8 @@ function toPullRequestRef(message: ReviewQueueMessage): PullRequestRef {
  * and Check Run + Pull Request Review publication.
  */
 export class DefaultReviewPipeline implements ReviewPipeline {
-  private readonly githubClient: Pick<GitHubClient, 'getCurrentPullRequestHead'>;
+  private readonly githubClient: Pick<GitHubClient, 'getCurrentPullRequestHead'> &
+    Partial<Pick<GitHubClient, 'getFileContent'>>;
   private readonly prContextService: Pick<PrContextService, 'prepareContext'>;
   private readonly aiReviewService: Pick<AiReviewService, 'execute'>;
   private readonly findingValidationService: Pick<FindingValidationService, 'validateAndSelect'>;
@@ -130,12 +135,45 @@ export class DefaultReviewPipeline implements ReviewPipeline {
   };
 
   readonly fetchContext = async (message: ReviewQueueMessage): Promise<FetchContextResult> => {
-    const repoConfig = this.repositoryConfigProvider
+    const operatorConfig = this.repositoryConfigProvider
       ? await this.repositoryConfigProvider.getRepositoryConfig(
           message.installationId,
           message.repositoryId,
         )
       : null;
+
+    if (operatorConfig?.enabled === false) {
+      return {
+        status: 'skipped',
+        reason: 'repository_disabled_by_config',
+      };
+    }
+
+    let repoFileConfig: RepositoryConfig | null = null;
+    if (this.githubClient.getFileContent && message.baseSha !== 'rerequested') {
+      const ref = toPullRequestRef(message);
+      try {
+        const file = await this.githubClient.getFileContent({
+          installationId: ref.installationId,
+          owner: ref.owner,
+          repo: ref.repo,
+          path: REPO_CONFIG_FILE_PATH,
+          // Always read from baseSha so untrusted PR branches cannot weaken review rules on themselves.
+          ref: message.baseSha,
+        });
+        if (file?.content) {
+          const parsedJson = JSON.parse(file.content) as unknown;
+          const validated = RepositoryConfigSchema.safeParse(parsedJson);
+          if (validated.success) {
+            repoFileConfig = validated.data;
+          }
+        }
+      } catch {
+        // Missing, unreadable, or malformed base-branch config is safely ignored.
+      }
+    }
+
+    const repoConfig = mergeRepositoryConfigs(operatorConfig, repoFileConfig);
 
     if (repoConfig?.enabled === false) {
       return {

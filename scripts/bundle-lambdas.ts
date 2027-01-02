@@ -35,6 +35,11 @@ export const LAMBDA_ENTRIES: readonly LambdaEntrySpec[] = Object.freeze([
     entryPoint: 'src/handlers/uninstall-cleanup.handler.ts',
     outFile: 'dist/lambda/uninstall-cleanup/index.mjs',
   },
+  {
+    name: 'static-scanner',
+    entryPoint: 'src/handlers/static-scanner.handler.ts',
+    outFile: 'dist/lambda/static-scanner/index.mjs',
+  },
 ]);
 
 const ESM_REQUIRE_BANNER =
@@ -67,8 +72,8 @@ export async function bundleAllLambdas(rootDir: string = process.cwd()): Promise
       logLevel: 'silent',
     });
 
-    // Package pinned local Semgrep rules directly alongside the review-worker Lambda bundle.
-    if (entry.name === 'review-worker') {
+    // Package pinned local Semgrep rules directly alongside both review-worker and static-scanner bundles.
+    if (entry.name === 'review-worker' || entry.name === 'static-scanner') {
       const rulesSrc = path.resolve(rootDir, 'resources', 'semgrep', 'rules.yml');
       const rulesDest = path.resolve(path.dirname(absOut), 'resources', 'semgrep', 'rules.yml');
       await mkdir(path.dirname(rulesDest), { recursive: true });

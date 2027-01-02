@@ -1449,7 +1449,7 @@ Tasks:
 - [x] Pin scanner version and rules configuration.
 - [x] Add true-positive and false-positive fixtures for each enabled rule.
 - [x] Redact secret values from output.
-- [ ] Run scanner in a credential-restricted environment.
+- [x] Run scanner in a credential-restricted environment.
 - [x] Add scanner timeout, failure, and partial-result behavior.
 
 **Exit gate:** Scanner results are reproducible, mapped to changed files, and pass precision checks on the initial fixture set.

@@ -203,6 +203,10 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       retention: logRetention,
       removalPolicy,
     });
+    const staticScannerLogGroup = new logs.LogGroup(this, 'StaticScannerLogGroup', {
+      retention: logRetention,
+      removalPolicy,
+    });
     const apiAccessLogGroup = new logs.LogGroup(this, 'WebhookApiAccessLogGroup', {
       retention: logRetention,
       removalPolicy,
@@ -381,6 +385,29 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       targets: [new targets.LambdaFunction(outboxReconcilerFunction)],
     });
 
+    // 3b. Isolated credential-free Static Scanner Lambda (CloudWatch Logs ONLY — NO secrets, DynamoDB, SQS, S3, or KMS)
+    const staticScannerRole = createLambdaRole(
+      this,
+      'StaticScannerLambdaRole',
+      'Zero-credential least-privilege role for isolated static scanner Lambda',
+      staticScannerLogGroup,
+    );
+
+    const staticScannerFunction = new lambda.Function(this, 'StaticScannerFunction', {
+      runtime: lambda.Runtime.NODEJS_22_X,
+      handler: 'index.handler',
+      code: resolveLambdaCode('static-scanner'),
+      role: staticScannerRole,
+      logGroup: staticScannerLogGroup,
+      tracing: lambda.Tracing.ACTIVE,
+      timeout: cdk.Duration.seconds(30),
+      memorySize: 512,
+      environment: {
+        APP_ENV: config.envName,
+        LOG_LEVEL: 'info',
+      },
+    });
+
     // 4. Review Worker Lambda + isolated IAM role (SQS consume, DynamoDB Get/BatchGet/Put/Update, App private key & OpenAI key ONLY, optional S3)
     const reviewWorkerRole = createLambdaRole(
       this,
@@ -426,6 +453,12 @@ export class AiCodeReviewBotStack extends cdk.Stack {
     }
     reviewWorkerRole.addToPolicy(
       new iam.PolicyStatement({
+        actions: ['lambda:InvokeFunction'],
+        resources: [staticScannerFunction.functionArn],
+      }),
+    );
+    reviewWorkerRole.addToPolicy(
+      new iam.PolicyStatement({
         actions: ['kms:Decrypt', 'kms:Encrypt', 'kms:GenerateDataKey*'],
         resources: [encryptionKey.keyArn],
       }),
@@ -436,6 +469,7 @@ export class AiCodeReviewBotStack extends cdk.Stack {
       LOG_LEVEL: 'info',
       TABLE_NAME: this.reviewJobsTable.tableName,
       REVIEW_QUEUE_URL: this.reviewQueue.queueUrl,
+      SCANNER_FUNCTION_NAME: staticScannerFunction.functionName,
       GITHUB_APP_PRIVATE_KEY_SECRET_ARN: githubAppPrivateKeySecret.secretArn,
       OPENAI_API_KEY_SECRET_ARN: openAiApiKeySecret.secretArn,
       OPENAI_MODEL: config.openaiModel,
@@ -672,6 +706,13 @@ export class AiCodeReviewBotStack extends cdk.Stack {
         treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
         alarmDescription: 'Uninstall cleanup Lambda errors exceeded threshold',
       }),
+      new cloudwatch.Alarm(this, 'StaticScannerErrorsAlarm', {
+        metric: staticScannerFunction.metricErrors({ period: cdk.Duration.minutes(5) }),
+        threshold: 5,
+        evaluationPeriods: 1,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription: 'Isolated static scanner Lambda errors exceeded threshold',
+      }),
     );
 
     // Application-level EMF custom metric alarms (Section 18.3)
@@ -845,6 +886,10 @@ export class AiCodeReviewBotStack extends cdk.Stack {
             label: 'Uninstall Cleanup Errors',
             period: cdk.Duration.minutes(5),
           }),
+          staticScannerFunction.metricErrors({
+            label: 'Static Scanner Errors',
+            period: cdk.Duration.minutes(5),
+          }),
         ],
         right: [
           webhookFunction.metricThrottles({
@@ -932,6 +977,10 @@ export class AiCodeReviewBotStack extends cdk.Stack {
           }),
           uninstallCleanupFunction.metricInvocations({
             label: 'Uninstall Cleanup Invocations',
+            period: cdk.Duration.minutes(5),
+          }),
+          staticScannerFunction.metricInvocations({
+            label: 'Static Scanner Invocations',
             period: cdk.Duration.minutes(5),
           }),
         ],

@@ -1,4 +1,5 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { LambdaClient } from '@aws-sdk/client-lambda';
 import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { SQSClient } from '@aws-sdk/client-sqs';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
@@ -11,6 +12,7 @@ import { SqsQueueVisibilityAdapter } from '../adapters/queue/sqs-visibility.adap
 import { CuratedLearningResourceCatalogue } from '../adapters/resources/curated-learning-resource.catalogue.js';
 import { BuiltInStaticAnalyzer } from '../adapters/scanner/builtin-analyzer.js';
 import { HybridStaticAnalyzer } from '../adapters/scanner/hybrid-static-analyzer.js';
+import { LambdaStaticAnalyzer } from '../adapters/scanner/lambda-static-analyzer.js';
 import { SemgrepAdapter } from '../adapters/scanner/semgrep.adapter.js';
 import { SecretsManagerGitHubAppCredentialsProvider } from '../adapters/secrets/secrets-manager-github-app-credentials.provider.js';
 import { SecretsManagerOpenAiApiKeyProvider } from '../adapters/secrets/secrets-manager-openai-key.provider.js';
@@ -79,14 +81,21 @@ export function buildProductionReviewPipeline(params: {
     includeRawContent: env['ENABLE_SEMGREP'] === 'true',
   });
 
-  const builtInAnalyzer = new BuiltInStaticAnalyzer({ logger: params.logger });
-  const semgrepAdapter =
-    env['ENABLE_SEMGREP'] === 'true' ? new SemgrepAdapter({ logger: params.logger }) : undefined;
-  const staticAnalyzer = new HybridStaticAnalyzer({
-    builtInAnalyzer,
-    ...(semgrepAdapter !== undefined ? { semgrepAdapter } : {}),
-    logger: params.logger,
-  });
+  const scannerFunctionName = env['SCANNER_FUNCTION_NAME']?.trim();
+  const staticAnalyzer =
+    scannerFunctionName && scannerFunctionName.length > 0
+      ? new LambdaStaticAnalyzer({
+          lambdaClient: new LambdaClient({ region: params.baseConfig.awsRegion }),
+          functionName: scannerFunctionName,
+          logger: params.logger,
+        })
+      : new HybridStaticAnalyzer({
+          builtInAnalyzer: new BuiltInStaticAnalyzer({ logger: params.logger }),
+          ...(env['ENABLE_SEMGREP'] === 'true'
+            ? { semgrepAdapter: new SemgrepAdapter({ logger: params.logger }) }
+            : {}),
+          logger: params.logger,
+        });
 
   const openAiKeyProvider = new SecretsManagerOpenAiApiKeyProvider({
     client: secretsClient,

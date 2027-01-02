@@ -20,14 +20,14 @@ const LITERAL_SECRET_PATTERNS: readonly RegExp[] = [
   /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\r\n]+[A-Za-z0-9+/=]{16,}/,
 ];
 
-function collectTsFiles(dirPath: string): string[] {
+function collectFilesByExtension(dirPath: string, extensions: readonly string[]): string[] {
   const results: string[] = [];
   for (const entry of readdirSync(dirPath)) {
     const fullPath = path.join(dirPath, entry);
     const stat = statSync(fullPath);
     if (stat.isDirectory()) {
-      results.push(...collectTsFiles(fullPath));
-    } else if (fullPath.endsWith('.ts')) {
+      results.push(...collectFilesByExtension(fullPath, extensions));
+    } else if (extensions.some((ext) => fullPath.endsWith(ext))) {
       results.push(fullPath);
     }
   }
@@ -98,10 +98,13 @@ function runReleaseReadinessChecks(): ReadinessCheckResult[] {
     detail: envResults.join(', '),
   });
 
-  // 5. Source & infrastructure secret hygiene + advisory-only enforcement
+  // 5. Source, infra, scripts, resources, and workflow secret hygiene + advisory-only enforcement
   const files = [
-    ...collectTsFiles(path.join(rootDir, 'src')),
-    ...collectTsFiles(path.join(rootDir, 'infra')),
+    ...collectFilesByExtension(path.join(rootDir, 'src'), ['.ts']),
+    ...collectFilesByExtension(path.join(rootDir, 'infra'), ['.ts']),
+    ...collectFilesByExtension(path.join(rootDir, 'scripts'), ['.ts']),
+    ...collectFilesByExtension(path.join(rootDir, 'resources'), ['.json', '.yml', '.yaml']),
+    ...collectFilesByExtension(path.join(rootDir, '.github/workflows'), ['.yml', '.yaml']),
   ];
   const violations: string[] = [];
   for (const filePath of files) {
@@ -124,8 +127,38 @@ function runReleaseReadinessChecks(): ReadinessCheckResult[] {
     passed: violations.length === 0,
     detail:
       violations.length === 0
-        ? `Scanned ${String(files.length)} TypeScript files in src/ and infra/ cleanly`
+        ? `Scanned ${String(files.length)} files across src/, infra/, scripts/, resources/, and .github/workflows/ cleanly`
         : `Violations: ${violations.join(', ')}`,
+  });
+
+  // 6. Verify every GitHub Actions `uses:` directive is pinned to a 40-char commit SHA
+  const workflowFiles = collectFilesByExtension(path.join(rootDir, '.github/workflows'), [
+    '.yml',
+    '.yaml',
+  ]);
+  const unpinnedActions: string[] = [];
+  const usesPattern = /^\s*(?:-\s*)?uses:\s*([^\s#]+)/gm;
+  const shaPinPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}$/;
+  for (const wfPath of workflowFiles) {
+    const relative = path.relative(rootDir, wfPath).replace(/\\/g, '/');
+    const content = readFileSync(wfPath, 'utf8');
+    for (const match of content.matchAll(usesPattern)) {
+      const ref = match[1] ?? '';
+      if (ref.startsWith('./')) {
+        continue;
+      }
+      if (!shaPinPattern.test(ref)) {
+        unpinnedActions.push(`${relative}:${ref}`);
+      }
+    }
+  }
+  checks.push({
+    name: 'workflow_action_pinning',
+    passed: unpinnedActions.length === 0,
+    detail:
+      unpinnedActions.length === 0
+        ? `All GitHub Actions in ${String(workflowFiles.length)} workflow file(s) are pinned to commit SHAs`
+        : `Unpinned actions: ${unpinnedActions.join(', ')}`,
   });
 
   return checks;

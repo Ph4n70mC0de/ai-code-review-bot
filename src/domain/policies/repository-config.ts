@@ -3,6 +3,8 @@ import type { FileFilterPolicy } from './file-filter.js';
 import type { PrContextBudgetPolicy } from '../../application/review-orchestrator/pr-context.service.js';
 import type { PublicationPolicyConfig } from './publication-policy.js';
 
+export const REPO_CONFIG_FILE_PATH = '.ai-code-review.json';
+
 export const RepositoryConfigSchema = z.object({
   enabled: z.boolean().optional(),
   reviewProfile: z.enum(['balanced', 'strict', 'security_only']).optional(),
@@ -35,6 +37,85 @@ export interface RepositoryConfigProvider {
     installationId: number,
     repositoryId: number,
   ): Promise<RepositoryConfig | null>;
+}
+
+/**
+ * Merges operator-managed DynamoDB configuration with an optional base-branch `.ai-code-review.json`.
+ * Security-sensitive invariant: repo files can only narrow scope/caps, never weaken operator opt-outs
+ * or raise limits above operator ceilings.
+ */
+export function mergeRepositoryConfigs(
+  operatorConfig: RepositoryConfig | null | undefined,
+  repoFileConfig: RepositoryConfig | null | undefined,
+): RepositoryConfig | null {
+  if (!operatorConfig && !repoFileConfig) {
+    return null;
+  }
+  if (!operatorConfig) {
+    return repoFileConfig ?? null;
+  }
+  if (!repoFileConfig) {
+    return operatorConfig;
+  }
+
+  const enabled =
+    operatorConfig.enabled === false || repoFileConfig.enabled === false
+      ? false
+      : operatorConfig.enabled === true || repoFileConfig.enabled === true
+        ? true
+        : undefined;
+
+  const excludedPrefixes =
+    operatorConfig.excludedPathPrefixes || repoFileConfig.excludedPathPrefixes
+      ? Array.from(
+          new Set([
+            ...(operatorConfig.excludedPathPrefixes ?? []),
+            ...(repoFileConfig.excludedPathPrefixes ?? []),
+          ]),
+        ).slice(0, 100)
+      : undefined;
+
+  const minOpt = (a: number | undefined, b: number | undefined): number | undefined => {
+    if (a !== undefined && b !== undefined) {
+      return Math.min(a, b);
+    }
+    return a ?? b;
+  };
+
+  const enabledCategories =
+    operatorConfig.enabledCategories && repoFileConfig.enabledCategories
+      ? operatorConfig.enabledCategories.filter((c) =>
+          repoFileConfig.enabledCategories?.includes(c),
+        )
+      : (operatorConfig.enabledCategories ?? repoFileConfig.enabledCategories);
+
+  const reviewProfile = operatorConfig.reviewProfile ?? repoFileConfig.reviewProfile;
+  const allowLowSeverityInline =
+    operatorConfig.allowLowSeverityInline ?? repoFileConfig.allowLowSeverityInline;
+  const failOnSeverity = operatorConfig.failOnSeverity ?? repoFileConfig.failOnSeverity;
+  const maxFiles = minOpt(operatorConfig.maxFiles, repoFileConfig.maxFiles);
+  const maxTotalChangedLines = minOpt(
+    operatorConfig.maxTotalChangedLines,
+    repoFileConfig.maxTotalChangedLines,
+  );
+  const maxContextTokens = minOpt(operatorConfig.maxContextTokens, repoFileConfig.maxContextTokens);
+  const maxInlineComments = minOpt(
+    operatorConfig.maxInlineComments,
+    repoFileConfig.maxInlineComments,
+  );
+
+  return {
+    ...(enabled !== undefined ? { enabled } : {}),
+    ...(reviewProfile !== undefined ? { reviewProfile } : {}),
+    ...(enabledCategories !== undefined ? { enabledCategories } : {}),
+    ...(excludedPrefixes !== undefined ? { excludedPathPrefixes: excludedPrefixes } : {}),
+    ...(maxFiles !== undefined ? { maxFiles } : {}),
+    ...(maxTotalChangedLines !== undefined ? { maxTotalChangedLines } : {}),
+    ...(maxContextTokens !== undefined ? { maxContextTokens } : {}),
+    ...(maxInlineComments !== undefined ? { maxInlineComments } : {}),
+    ...(allowLowSeverityInline !== undefined ? { allowLowSeverityInline } : {}),
+    ...(failOnSeverity !== undefined ? { failOnSeverity } : {}),
+  };
 }
 
 /**

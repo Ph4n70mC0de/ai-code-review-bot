@@ -46,6 +46,17 @@ export interface RecordReviewFindingsInput {
   readonly recordedAt: string;
 }
 
+export type FindingFeedbackLabel = 'valid' | 'false_positive' | 'noisy' | 'helpful';
+
+export interface RecordFindingFeedbackInput {
+  readonly reviewId: string;
+  readonly findingId: string;
+  readonly label: FindingFeedbackLabel;
+  readonly recordedBy: string;
+  readonly recordedAt: string;
+  readonly note?: string | undefined;
+}
+
 export interface ReviewFindingsRecorder {
   recordReviewFindings(input: RecordReviewFindingsInput): Promise<void>;
 }
@@ -389,6 +400,37 @@ export class DynamoDbOperationalStore
         }),
       );
     }
+  }
+
+  async recordFindingFeedback(input: RecordFindingFeedbackInput): Promise<void> {
+    const updateParts = [
+      'feedbackLabel = :label',
+      'feedbackRecordedBy = :recordedBy',
+      'feedbackRecordedAt = :recordedAt',
+    ];
+    const exprValues: Record<string, unknown> = {
+      ':label': input.label,
+      ':recordedBy': input.recordedBy,
+      ':recordedAt': input.recordedAt,
+    };
+
+    if (input.note !== undefined && input.note.trim().length > 0) {
+      updateParts.push('feedbackNote = :note');
+      exprValues[':note'] = input.note.trim().slice(0, 500);
+    }
+
+    await this.docClient.send(
+      new UpdateCommand({
+        TableName: this.tableName,
+        Key: {
+          pk: input.reviewId,
+          sk: buildFindingSortKey(input.findingId),
+        },
+        UpdateExpression: `SET ${updateParts.join(', ')}`,
+        ConditionExpression: 'attribute_exists(pk)',
+        ExpressionAttributeValues: exprValues,
+      }),
+    );
   }
 
   async recordReviewUsage(input: RecordReviewUsageInput): Promise<void> {

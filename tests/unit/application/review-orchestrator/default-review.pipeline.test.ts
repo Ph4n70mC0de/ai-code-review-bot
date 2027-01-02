@@ -173,4 +173,50 @@ describe('DefaultReviewPipeline', () => {
     const skippedFetch = await pipeline.fetchContext(msg);
     expect(skippedFetch).toEqual({ status: 'skipped', reason: 'pull_request_draft' });
   });
+
+  it('loads .ai-code-review.json strictly from baseSha and safely ignores malformed JSON', async () => {
+    const getFileContent = vi
+      .fn()
+      .mockResolvedValueOnce({
+        path: '.ai-code-review.json',
+        content: JSON.stringify({
+          reviewProfile: 'security_only',
+          excludedPathPrefixes: ['fixtures/'],
+          maxFiles: 5,
+        }),
+        sizeBytes: 90,
+      })
+      .mockResolvedValueOnce({
+        path: '.ai-code-review.json',
+        content: '{not-valid-json',
+        sizeBytes: 15,
+      });
+
+    const prepareContext = vi.fn().mockResolvedValue({ status: 'ready', context: makeContext() });
+    const pipeline = new DefaultReviewPipeline({
+      githubClient: { getCurrentPullRequestHead: vi.fn(), getFileContent },
+      prContextService: { prepareContext },
+      aiReviewService: { execute: vi.fn() },
+      findingValidationService: { validateAndSelect: vi.fn() },
+      publisher: { publishReview: vi.fn() },
+    });
+
+    const msg = makeMessage();
+    const res1 = await pipeline.fetchContext(msg);
+    expect(res1.status).toBe('ready');
+    expect(getFileContent).toHaveBeenCalledWith({
+      installationId: msg.installationId,
+      owner: 'acme',
+      repo: 'app',
+      path: '.ai-code-review.json',
+      ref: msg.baseSha,
+    });
+    expect(prepareContext).toHaveBeenCalledWith(msg, {
+      fileFilterOverrides: { excludedPathPrefixes: ['fixtures/'] },
+      budgetOverrides: { maxFiles: 5 },
+    });
+
+    const res2 = await pipeline.fetchContext(msg);
+    expect(res2.status).toBe('ready');
+  });
 });
